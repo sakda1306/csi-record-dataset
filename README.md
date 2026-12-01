@@ -270,7 +270,7 @@ frames, _ = FrameReader().feed(open("p01/a_p01_fall_01.bin", "rb").read())
 
 ```bash
 pip install -e .[dev]
-pytest          # 110 tests (บางข้อข้ามถ้าไม่ใช่ Windows หรือไม่มี cv2 / node)
+pytest          # 113 tests (บางข้อข้ามถ้าไม่ใช่ Windows หรือไม่มี cv2 / node)
 ruff check . && ruff format --check .
 ```
 
