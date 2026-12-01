@@ -117,6 +117,8 @@
   .keys { font-size: 13px; color: var(--muted); }
   kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
   .flash .t { font-size: 22vw; line-height: 1; } .flash .s { font-size: 4vw; }
+  #summary { position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: var(--bg); padding: 14px 18px 0; }
+  #history-link { color: var(--text); text-decoration: none; min-height: 32px; }
 
   @media (max-width: 1000px), (max-height: 600px) {   /* small screens: stack and let the page scroll */
     html, body { height: auto; }
@@ -134,6 +136,7 @@
   <span class="chip" id="chan" title="ช่อง Wi-Fi ที่ Tx ส่ง และที่ Rx รับอยู่จริง">ช่อง –</span>
   <span class="chip" id="conn">กำลังเชื่อมต่อ…</span>
   <a class="chip" id="plan-link" href="/plan" title="เพิ่มห้อง ท่า หรือขั้นนอกแผน PDF และปรับเวลา">แก้แผน</a>
+  <a class="chip" id="history-link" href="/history" title="รายการที่บันทึกทั้งหมด">ประวัติ</a>
   <span class="chip" id="session">–</span>
   <span class="chip" id="datadir">–</span>
   <span class="grow"></span>
@@ -197,6 +200,7 @@
   </aside>
 </main>
 
+<div id="summary" role="dialog" aria-label="สรุปผลการบันทึก" hidden></div>
 <div class="flash" id="flash"><div class="t" id="flash-t"></div><div class="s" id="flash-s"></div></div>
 <div class="overlay" id="qr-box" hidden>
   <img class="qr-big" src="/api/qr.svg" alt="QR สำหรับมือถือ">
@@ -210,12 +214,22 @@
 
 <script src="/common.js"></script>
 <script src="/waterfall.js"></script>
+<script src="/takes.js"></script>
 <script>
 "use strict";
 const rows = [];        // {t, a: Uint8Array(52)}
 const motion = [];      // [t, value]
 const marks = new Map(); // seq -> {t_start, t_end, cue_at}
 let flashUntil = 0;
+
+const summaryView = SummaryView($("#summary"), {
+  onMark: (take_id, keep, summary_id) => summaryCmd("mark", { summary_id, take_id, keep }),
+  onConfirm: (drop, summary_id) => summaryCmd("confirm", { summary_id, drop }),
+});
+async function summaryCmd(action, args) {
+  try { await api(action, args); summaryView.showError(""); }
+  catch (e) { summaryView.showError(e.message); }
+}
 
 const PALETTE = (() => {  // turbo, 256 entries (web/waterfall.js)
   const out = new Uint8Array(256 * 3);
@@ -313,11 +327,18 @@ function render(st) {
     const r = st.last_result;
     title = r.verdict !== "pass" ? "ไม่ผ่าน" : r.warnings?.length ? "ผ่าน (มีคำเตือน)" : "ผ่าน";
     big = ""; sub = "เลือกบนมือถือ: เก็บ / บันทึกใหม่ / ทิ้ง  (หรือกด K / R / D)";
+  } else if (st.phase === "summary") {
+    title = "ตรวจสรุปผล";
   } else if (st.phase === "rest") {
     const b = st.batch;
     title = "พัก กลับสู่ท่าเริ่มต้น"; big = Math.max(0, Math.ceil(st.phase_end - now));
     sub = `ถัดไป: ${b.step_name} ครั้ง ${b.done + 1}/${b.reps}`;
   }
+  if (st.view_only) {
+    phase = "โหมดดูอย่างเดียว"; title = "ไม่ได้บันทึก";
+    sub = "กดปุ่ม ประวัติ ด้านบนเพื่อดูรายการที่บันทึกไว้";
+  }
+  summaryView.render(st.summary);
   if (tk && !tl.hidden) drawTimeline(tl, tk, st.phase);
   $("#phase").textContent = phase;
   $("#title").textContent = title;
@@ -326,7 +347,7 @@ function render(st) {
   $("#big").style.color = st.phase === "recording" && tk.cue_at && now >= tk.cue_at && now < tk.cue_at + 1.5 ? "var(--bad)" : "";
   $("#sub").textContent = sub;
   const ban = $("#banner");
-  const warn = !L.port_ok ? `เชื่อมต่อ Rx (${L.port}) ไม่ได้: ${L.port_error}` :
+  const warn = st.view_only ? "" : !L.port_ok ? `เชื่อมต่อ Rx (${L.port}) ไม่ได้: ${L.port_error}` :
     L.status === "none" ? "ไม่มีสัญญาณจาก Tx — เช็กไฟ Tx" :
     L.status === "bad" ? `สัญญาณแย่ (${L.rate_hz} Hz) — ข้อมูลที่บันทึกตอนนี้จะไม่ผ่าน` : "";
   ban.textContent = warn; ban.classList.toggle("on", !!warn);
@@ -575,6 +596,8 @@ document.addEventListener("keydown", async (e) => {
     if (e.key === "Escape") $("#qr-box").hidden = true;
     return;
   }
+  if (e.key === "Escape" && closeZoom()) return;
+  if (App.status?.phase === "summary") return;  // no shortcuts: a take is ticked off by clicking
   if (e.key.toLowerCase() === "m") { setWfMode(wfMode === "amp" ? "change" : "amp"); return; }
   const map = { k: "keep", r: "redo", d: "discard", escape: "stop" };
   const action = map[e.key.toLowerCase()];

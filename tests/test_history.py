@@ -170,3 +170,10 @@ def test_record_view_only_creates_no_session_folder(tmp_path, monkeypatch):
     assert record.main() == 0
     assert opened[0].endswith("/history")
     assert not (tmp_path / "data" / "test").exists()
+
+
+def test_server_serves_takes_script(tmp_path, monkeypatch):
+    with serve(make_cfg(tmp_path), monkeypatch, local=False) as get:
+        status, headers, body = get("/takes.js")
+        assert status == 200 and headers["Content-Type"].startswith("text/javascript")
+        assert b"function heatColor" in body

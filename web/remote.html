@@ -98,6 +98,8 @@
   .review button { min-height: 54px; font-size: 18px; font-weight: 700; }
 
   .flash .t { font-size: 34vw; line-height: 1; } .flash .s { font-size: 7vw; }
+  #summary { margin-top: 10px; }
+  .topbar a.chip { color: var(--text); text-decoration: none; min-height: 32px; }
 </style>
 </head>
 <body>
@@ -105,6 +107,7 @@
   <span class="chip" id="link"><span class="dot"></span><span>–</span></span>
   <span class="chip" id="round-chip" hidden></span>
   <span class="grow"></span>
+  <a class="chip" href="/history">ประวัติ</a>
   <span class="chip" id="conn">กำลังเชื่อมต่อ…</span>
 </header>
 
@@ -119,6 +122,9 @@
   <div class="err" id="err" role="alert" style="margin-top:6px"></div>
 
   <section class="panel res" id="result" hidden></section>
+
+  <!-- the batch is done: check every take, then confirm -->
+  <section id="summary" hidden></section>
 
   <!-- idle: choose room, volunteer and a step of the plan -->
   <section id="setup" hidden>
@@ -193,6 +199,7 @@
 </div>
 
 <script src="/common.js"></script>
+<script src="/takes.js"></script>
 <script>
 "use strict";
 const sel = load() || {};
@@ -211,8 +218,9 @@ function showErr(msg) {
 async function send(action, args, btn) {
   unlockAudio();
   if (btn) btn.disabled = true;  // feedback while the command is on its way
-  try { await api(action, args); showErr(""); }
+  try { await api(action, args); showErr(""); summaryView.showError(""); }
   catch (e) {
+    summaryView.showError(e.message);
     if (e.status === 403) { askPin(e.message); return; }
     showErr(e.message);
   } finally { if (btn) btn.disabled = false; }
@@ -224,7 +232,15 @@ function askPin(msg) {
   $("#pin-box").hidden = false;
   $("#pin").focus();
 }
-$("#pin-ok").onclick = () => { setPin($("#pin").value.trim()); $("#pin-box").hidden = true; unlockAudio(); };
+$("#pin-ok").onclick = () => {
+  setPin($("#pin").value.trim()); $("#pin-box").hidden = true; unlockAudio(); retryFailedCards();
+};
+document.addEventListener("csirec:forbidden", (e) => { if ($("#pin-box").hidden) askPin(e.detail); });
+
+const summaryView = SummaryView($("#summary"), {
+  onMark: (take_id, keep, summary_id) => send("mark", { summary_id, take_id, keep }),
+  onConfirm: (drop, summary_id) => send("confirm", { summary_id, drop }),
+});
 $("#pin").onkeydown = (e) => { if (e.key === "Enter") $("#pin-ok").click(); };
 
 // ------------------------------------------------------------------ plan helpers
@@ -375,9 +391,15 @@ function onStatus(st) {
     const r = st.last_result;
     title = r.verdict !== "pass" ? "ไม่ผ่าน" : r.warnings?.length ? "ผ่าน (มีคำเตือน)" : "ผ่าน";
     sub = "เลือกด้านล่าง — ไม่ผ่านให้บันทึกใหม่";
+  } else if (st.phase === "summary") {
+    title = "ตรวจสรุปผล"; sub = "เลือกรายการที่จะเก็บ แล้วกดยืนยันด้านล่าง";
   } else if (st.phase === "rest") {
     title = "พัก กลับสู่ท่าเริ่มต้น"; big = Math.max(0, Math.ceil(st.phase_end - now));
     sub = `ถัดไป ${st.batch.step_name} ครั้ง ${st.batch.done + 1}/${st.batch.reps}`;
+  }
+  if (st.view_only) {
+    title = "โหมดดูอย่างเดียว — กด ประวัติ ด้านบน"; sub = "";
+    $("#link").querySelector("span:last-child").textContent = "ไม่ได้บันทึก";
   }
   $("#status").className = "panel status ph-" + st.phase;
   $("#phase").textContent = PHASE_TH[st.phase] || st.phase;
@@ -387,16 +409,19 @@ function onStatus(st) {
   $("#desc").textContent = desc;
 
   const running = ["countdown", "recording", "rest"].includes(st.phase);
-  $("#setup").hidden = st.phase !== "idle";
-  $("#dock-setup").hidden = st.phase !== "idle";
+  const ready = st.phase === "idle" && !st.view_only;
+  $("#setup").hidden = !ready;
+  $("#dock-setup").hidden = !ready;
   $("#dock-running").hidden = !running;
   $("#dock-review").hidden = st.phase !== "review";
+  $("#dock").hidden = !ready && !running && st.phase !== "review";
+  summaryView.render(st.summary);
   if (st.phase === "idle" && lastPhase !== "idle") buildForm(st);
   else if (st.phase === "idle") refreshForm();
   lastPhase = st.phase;
 
   const r = st.last_result, box = $("#result");
-  box.hidden = !r || st.phase === "idle" && r.status !== "pending" && Date.now() / 1000 - (App.idleSince || 0) > 30;
+  box.hidden = !r || st.phase === "summary" || st.phase === "idle" && r.status !== "pending" && Date.now() / 1000 - (App.idleSince || 0) > 30;
   if (r) {
     const items = [...(r.reasons || []).map((x) => `<li class="s-bad">${esc(x)}</li>`), ...(r.warnings || []).map((x) => `<li class="s-warn">${esc(x)}</li>`)];
     const html = `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">

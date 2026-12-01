@@ -63,3 +63,27 @@ input, select { font: inherit; color: var(--text); background: var(--panel-2); m
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* recorded takes: cards with a heatmap (takes.js), used by the summary and the history */
+.tag.ok { color: var(--ok); } .tag.bad { color: var(--bad); }
+.take { padding: 10px; min-width: 0; }
+.take.dropped { border-color: var(--bad); }
+.take.dropped .take-plot { opacity: .4; }
+.take-h { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.take-check { display: flex; align-items: center; gap: 8px; font-weight: 700; min-height: 32px; cursor: pointer; }
+.take-check input { width: 26px; height: 26px; min-height: 0; padding: 0; accent-color: var(--ok); flex: none; }
+.take-badges { display: flex; gap: 4px; align-items: center; }
+.take-plot { display: block; position: relative; width: 100%; padding: 0; background: #000; border-radius: 8px;
+  overflow: hidden; cursor: zoom-in; }
+.take-plot canvas { display: block; width: 100%; height: auto; }
+.take-msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+.take-msg:empty { display: none; }
+.take-note, .take-why { font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
+.sum-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.sum-title { font-size: 20px; font-weight: 800; }
+.bg-toggle { min-height: 44px; padding: 0 14px; flex: none; }
+.sum-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 10px; margin: 10px 0; }
+.sum-foot { position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); }
+.sum-foot button { width: 100%; min-height: 56px; font-size: 18px; font-weight: 800; }
+.zoom { z-index: 70; flex-direction: column; gap: 10px; cursor: zoom-out; }
+.zoom canvas { width: min(96vw, 1200px); height: min(70vh, 60vw); min-height: 220px; image-rendering: pixelated; }

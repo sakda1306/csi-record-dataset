@@ -183,4 +183,4 @@ function stepTag(step) {
 const CHECK_SVG = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function fmt(v, d = 0, unit = "") { return v === null || v === undefined ? "–" : Number(v).toFixed(d) + unit; }
 
-const PHASE_TH = { idle: "พร้อม", countdown: "เตรียมตัว", recording: "กำลังบันทึก", review: "รอตัดสิน", rest: "พัก" };
+const PHASE_TH = { idle: "พร้อม", countdown: "เตรียมตัว", recording: "กำลังบันทึก", review: "รอตัดสิน", rest: "พัก", summary: "ตรวจสรุปผล" };
