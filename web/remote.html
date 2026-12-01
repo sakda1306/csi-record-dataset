@@ -107,7 +107,7 @@
   <span class="chip" id="link"><span class="dot"></span><span>–</span></span>
   <span class="chip" id="round-chip" hidden></span>
   <span class="grow"></span>
-  <a class="chip" href="/history">ประวัติ</a>
+  <a class="chip" id="history-link" href="/history">ประวัติ</a>
   <span class="chip" id="conn">กำลังเชื่อมต่อ…</span>
 </header>
 
@@ -414,6 +414,8 @@ function onStatus(st) {
   $("#dock-setup").hidden = !ready;
   $("#dock-running").hidden = !running;
   $("#dock-review").hidden = st.phase !== "review";
+  // leaving mid-batch would lose the vibration cue and the stop button
+  $("#history-link").hidden = !["idle", "summary"].includes(st.phase);
   $("#dock").hidden = !ready && !running && st.phase !== "review";
   summaryView.render(st.summary);
   if (st.phase === "idle" && lastPhase !== "idle") buildForm(st);

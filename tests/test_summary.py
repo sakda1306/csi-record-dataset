@@ -1,5 +1,6 @@
 """Rejecting kept takes and the review of a finished batch."""
 
+import contextlib
 import csv
 import json
 import os
@@ -202,3 +203,32 @@ def test_closing_during_summary_keeps_the_takes(tmp_path):
     e.stop()
     assert len(read_labels(cfg)) == 2
     assert any("ยังอยู่ใน dataset" in line for line in e.log)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        b"file,room,volunteer,action,label,trial\r\nx,a,p01,fall\r\n",  # a short row
+        "file,room,volunteer,action,label,trial,note\r\nx,a,p01,fall,fall,1,ลื่น\r\n".encode(
+            "cp874"
+        ),  # re-saved by Excel in the Thai code page
+        None,  # the synced drive refuses the read
+    ],
+)
+def test_take_is_saved_when_labels_cannot_be_read(tmp_path, monkeypatch, broken):
+    cfg = make_cfg(tmp_path)
+    e, i = started(cfg)
+    e.command("start", {"room": "a", "volunteer": "p01", "activity": "fall", "reps": 1})
+    if broken is None:
+
+        def refuse(*_):
+            raise OSError(35, "Resource deadlock avoided")
+
+        monkeypatch.setattr(e.store, "next_trial", refuse)
+    else:
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        (cfg.data_dir / "labels.csv").write_bytes(broken)
+    with contextlib.suppress(UnicodeDecodeError):  # appending the row: the tick loop catches it
+        run_take(e, i)
+    assert (cfg.data_dir / "test" / "p01" / "a_p01_fall_01.bin").exists()
+    assert any("labels.csv" in line for line in e.log)

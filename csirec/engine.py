@@ -9,6 +9,7 @@ they are accurate to the frame even though serial reads arrive in ~20 ms chunks.
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import threading
 import time
@@ -308,7 +309,12 @@ class Engine:
                 "csv_row": int(np.searchsorted(times, cue_off)) if times.size else None,
                 "note": "sound/flash at this time; the movement starts right after it",
             }
-        trial = self.store.next_trial(*rnd, act.id)
+        try:
+            trial = self.store.next_trial(*rnd, act.id)
+        except (OSError, ValueError, KeyError, AttributeError, csv.Error) as e:
+            # the frames are only in memory here: never lose a take over labels.csv
+            trial = self.counts[(*rnd, act.id)] + 1
+            self.note(f"อ่าน labels.csv ไม่ได้ ตั้งเลขครั้งจากยอดนับ (ตรวจไฟล์นี้ด้วย): {e}")
         paths = self.store.write_take(meta, frames, kept, min_trial=trial)
         self.pending = {"meta": meta, "paths": paths}
         self.last_result = {

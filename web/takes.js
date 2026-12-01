@@ -231,6 +231,7 @@ function SummaryView(root, { onMark, onConfirm }) {
   }
 
   function build() {
+    clearHeatCache();  // a take recorded to replace a rejected one has the same file name
     root.innerHTML = `<div class="sum-head"><div><div class="sum-title"></div>
         <div class="muted sum-sub"></div><div class="muted sum-base"></div></div></div>
       <div class="sum-grid"></div>

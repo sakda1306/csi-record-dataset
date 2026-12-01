@@ -111,7 +111,7 @@
   .out-row .muted { text-align: right; }
   #plan-link { color: var(--text); text-decoration: none; min-height: 32px; }
   #plan-link:hover { border-color: var(--info); }
-  #plan-link[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+  #plan-link[aria-disabled="true"], #history-link[aria-disabled="true"] { opacity: .45; pointer-events: none; }
   .log { font-family: Consolas, Menlo, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; max-height: 140px; overflow: auto; margin-top: 6px; }
   details > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   .keys { font-size: 13px; color: var(--muted); }
@@ -299,6 +299,8 @@ function render(st) {
   stage.className = "panel stage ph-" + st.phase;
   const idle = st.phase === "idle";
   $("#plan-link").setAttribute("aria-disabled", String(!idle));
+  // leaving this page mid-batch would take the countdown, the cue sound and the flash with it
+  $("#history-link").setAttribute("aria-disabled", String(!idle && st.phase !== "summary"));
   $("#plan-link").title = idle ? "เพิ่มห้อง ท่า หรือขั้นนอกแผน PDF และปรับเวลา" : "หยุดบันทึกก่อนแก้แผน";
   const tk = st.take, b = st.batch;
   const rd = b || st.round;
