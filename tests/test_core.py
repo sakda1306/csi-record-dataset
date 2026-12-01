@@ -419,6 +419,9 @@ def run_batch(engine, i):
     while True:
         acts.append(engine.take["activity"])
         i = run_take(engine, i)
+        if engine.phase == "summary":  # accept every take
+            sid = engine.summary["id"]
+            engine.command("confirm", {"summary_id": sid, "drop": []})
         if engine.phase == "idle":
             return i, acts
         assert engine.phase == "rest", engine.phase

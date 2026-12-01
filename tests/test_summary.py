@@ -3,9 +3,12 @@
 import csv
 import json
 import os
+import time
 
 import pytest
-from test_core import make_cfg, read_labels, run_batch, started
+from test_core import STEP_FALL, make_cfg, read_labels, run_batch, run_take, started
+
+from csirec.engine import CommandError
 
 
 def recorded(tmp_path, reps=2):
@@ -92,3 +95,110 @@ def test_trial_does_not_repeat_after_a_gap_in_a_new_session(tmp_path):
     e2.command("start", {"room": "a", "volunteer": "p01", "activity": "fall", "reps": 1})
     run_batch(e2, i)
     assert [r["trial"] for r in read_labels(cfg)] == ["2", "3"]
+
+
+def snap(e):
+    return e._build_snapshot(time.time())
+
+
+def in_summary(tmp_path, reps=2):
+    cfg = make_cfg(tmp_path)
+    e, i = started(cfg)
+    e.command("start", {"room": "a", "volunteer": "p01", "activity": "fall", "reps": reps})
+    for k in range(reps):
+        i = run_take(e, i)
+        if k < reps - 1:
+            e._advance(e.phase_end + 0.01)
+    return cfg, e, i
+
+
+def test_full_batch_opens_summary_with_everything_ticked(tmp_path):
+    _, e, _ = in_summary(tmp_path)
+    s = snap(e)["summary"]
+    assert e.phase == "summary"
+    assert [(t["take_id"], t["keep"]) for t in s["takes"]] == [
+        ("p01/a_p01_fall_01", True),
+        ("p01/a_p01_fall_02", True),
+    ]
+    assert s["takes"][0]["id"] == "test/p01/a_p01_fall_01.json"
+    for action in ("start", "stop"):
+        with pytest.raises(CommandError, match="สรุปผล"):
+            e.command(action, {"room": "a", "volunteer": "p01", "activity": "fall"})
+    with pytest.raises(CommandError):
+        e.set_plan({})
+
+
+def test_unticked_take_is_discarded_on_confirm(tmp_path):
+    cfg, e, _ = in_summary(tmp_path)
+    sid = snap(e)["summary"]["id"]
+    e.command("mark", {"summary_id": sid, "take_id": "p01/a_p01_fall_02", "keep": False})
+    assert len(read_labels(cfg)) == 2  # nothing moves before confirm
+    e.command("confirm", {"summary_id": sid, "drop": ["p01/a_p01_fall_02"]})
+    assert e.phase == "idle" and e.snapshot()["summary"] is None
+    assert [r["trial"] for r in read_labels(cfg)] == ["1"]
+    assert e.counts[("a", "p01", "fall")] == 1
+    assert e.last_result["status"] == "discarded"
+
+
+def test_stale_confirm_is_refused(tmp_path):
+    cfg, e, _ = in_summary(tmp_path)
+    sid = snap(e)["summary"]["id"]
+    e.command("mark", {"summary_id": sid, "take_id": "p01/a_p01_fall_01", "keep": False})
+    with pytest.raises(CommandError):
+        e.command("confirm", {"summary_id": sid, "drop": []})
+    with pytest.raises(CommandError):
+        e.command("confirm", {"summary_id": sid + 1, "drop": ["p01/a_p01_fall_01"]})
+    with pytest.raises(CommandError):
+        e.command("confirm", {"summary_id": sid})  # no list at all
+    assert e.phase == "summary" and len(read_labels(cfg)) == 2
+
+
+def test_locked_csv_keeps_the_summary_open(tmp_path, monkeypatch):
+    _, e, _ = in_summary(tmp_path)
+    sid = snap(e)["summary"]["id"]
+    e.command("mark", {"summary_id": sid, "take_id": "p01/a_p01_fall_01", "keep": False})
+
+    def locked(*a):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(e.store, "reject", locked)
+    with pytest.raises(CommandError):
+        e.command("confirm", {"summary_id": sid, "drop": ["p01/a_p01_fall_01"]})
+    assert e.phase == "summary"
+
+
+def test_stop_after_one_kept_take_still_shows_summary(tmp_path):
+    cfg = make_cfg(tmp_path)
+    e, i = started(cfg)
+    e.command("start", {"room": "a", "volunteer": "p01", "step": STEP_FALL})
+    run_take(e, i)
+    e.command("stop", {})
+    assert e.phase == "summary" and len(snap(e)["summary"]["takes"]) == 1
+
+
+def test_discard_and_stop_shows_summary_of_the_kept_takes(tmp_path):
+    cfg = make_cfg(tmp_path, auto="false")
+    e, i = started(cfg)
+    e.command("start", {"room": "a", "volunteer": "p01", "activity": "fall", "reps": 3})
+    i = run_take(e, i)
+    e.command("keep", {})
+    e._advance(e.phase_end + 0.01)
+    run_take(e, i)
+    e.command("discard", {})
+    assert e.phase == "summary" and len(snap(e)["summary"]["takes"]) == 1
+
+
+def test_batch_with_nothing_kept_goes_straight_to_idle(tmp_path):
+    cfg = make_cfg(tmp_path, auto="false")
+    e, i = started(cfg)
+    e.command("start", {"room": "a", "volunteer": "p01", "activity": "fall", "reps": 1})
+    run_take(e, i)
+    e.command("discard", {})
+    assert e.phase == "idle" and snap(e)["summary"] is None
+
+
+def test_closing_during_summary_keeps_the_takes(tmp_path):
+    cfg, e, _ = in_summary(tmp_path)
+    e.stop()
+    assert len(read_labels(cfg)) == 2
+    assert any("ยังอยู่ใน dataset" in line for line in e.log)

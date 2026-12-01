@@ -1,6 +1,7 @@
 """Serial capture, live link statistics and the recording state machine.
 
-Phases:  idle -> countdown -> recording -> (review) -> rest -> countdown ... -> idle
+Phases:  idle -> countdown -> recording -> (review) -> rest -> countdown ... -> summary -> idle
+(summary: the kept takes of the batch wait to be confirmed; nothing kept goes straight to idle)
 Everything that changes state holds self.lock. Times are host time.time() seconds.
 Frame times come from the receiver's microsecond clock, anchored to host time, so
 they are accurate to the frame even though serial reads arrive in ~20 ms chunks.
@@ -65,6 +66,9 @@ class Engine:
         self.take_seq = 0
         self.pending: dict | None = None  # finished take waiting for keep/redo
         self.last_result: dict | None = None
+        self.batch_kept: list[dict] = []  # metadata of the takes kept in this batch
+        self.summary: dict | None = None  # shown on both screens while phase == "summary"
+        self.summary_seq = 0
         self.counts: Counter
         self.baselines: dict[tuple[str, str], str]  # (room, volunteer) -> baseline file
         self.counts, self.baselines = self.store.load_counts()
@@ -90,6 +94,8 @@ class Engine:
                 self.store.discard(self.pending["paths"])
                 self.note("เทคที่ยังไม่ได้ตัดสินถูกย้ายไป _discarded")
                 self.pending = None
+            if self.batch_kept:
+                self.note(f"ปิดก่อนยืนยันสรุปผล: {len(self.batch_kept)} ครั้งที่เก็บแล้วยังอยู่ใน dataset")
         self.stop_evt.set()
 
     def note(self, msg: str) -> None:
@@ -185,7 +191,7 @@ class Engine:
                     self._advance(now)
                 except Exception as e:  # never let the state machine thread die
                     self.note(f"ERROR {type(e).__name__}: {e}")
-                    self.phase, self.take, self.batch = "idle", None, None
+                    self._end_batch()
                 if now - last_snap >= 0.1:
                     self._snapshot = self._build_snapshot(now)
                     last_snap = now
@@ -349,6 +355,7 @@ class Engine:
         if self.cfg.activity(m["activity"]).no_volunteer:
             self.baselines[(m["room"], m["volunteer"])] = m["file"]
         self.last_result["status"] = "kept"
+        self.batch_kept.append(m)
         self.pending = None
         self.batch["done"] += 1
         self._next_or_idle()
@@ -357,7 +364,7 @@ class Engine:
         b = self.batch
         if b["done"] >= b["reps"]:
             self.note(f"ครบ {b['reps']} เทค: {b['step_name']} / {b['room']} {b['volunteer']}")
-            self.phase, self.phase_end, self.take, self.batch = "idle", None, None, None
+            self._end_batch()
         else:
             act = self.cfg.activity(self.take["activity"])
             self.phase, self.phase_end, self.take = "rest", time.time() + act.rest_s, None
@@ -431,6 +438,8 @@ class Engine:
                 "keep": self._cmd_keep,
                 "redo": self._cmd_redo,
                 "discard": self._cmd_discard,
+                "mark": self._cmd_mark,
+                "confirm": self._cmd_confirm,
             }.get(action)
             if fn is None:
                 raise CommandError(f"unknown action {action!r}")
@@ -439,6 +448,8 @@ class Engine:
             return {"ok": True}
 
     def _cmd_start(self, a: dict, who: str) -> None:
+        if self.phase == "summary":
+            raise CommandError("ยืนยันหน้าสรุปผลก่อน")
         if self.phase != "idle":
             raise CommandError("กำลังทำงานอยู่ กดหยุดก่อน")
         try:
@@ -495,6 +506,7 @@ class Engine:
             "note": str(a.get("note", ""))[:200],
         }
         self.round = {"room": room.id, "volunteer": vol}
+        self.batch_kept = []
         self.note(f"เริ่ม {name} x{reps} / ห้อง {room.id} / {vol} (สั่งจาก {who})")
         has_baseline_act = any(self.cfg.activity(x).no_volunteer for x in acts)
         if not has_baseline_act and (room.id, vol) not in self.baselines:
@@ -504,9 +516,11 @@ class Engine:
     def _cmd_stop(self, a: dict, who: str) -> None:
         if self.phase == "review":
             raise CommandError("เลือก เก็บ / บันทึกใหม่ / ทิ้ง ก่อน")
+        if self.phase == "summary":
+            raise CommandError("ยืนยันหน้าสรุปผลก่อน")
         if self.phase != "idle":
             self.note(f"หยุด (สั่งจาก {who}) — เทคที่กำลังบันทึกไม่ถูกเก็บ")
-        self.phase, self.phase_end, self.take, self.batch = "idle", None, None, None
+        self._end_batch()
 
     def _need_review(self) -> None:
         if self.phase != "review" or not self.pending:
@@ -531,7 +545,73 @@ class Engine:
         self.note(f"ทิ้ง {self.pending['meta']['take_id']} และหยุด (สั่งจาก {who})")
         self.last_result["status"] = "discarded"
         self.pending = None
-        self.phase, self.phase_end, self.take, self.batch = "idle", None, None, None
+        self._end_batch()
+
+    # ================================================================== summary
+    def _end_batch(self) -> None:
+        """Every way a batch ends: kept takes are shown for a last check before idle."""
+        b = self.batch
+        self.phase_end, self.take, self.batch = None, None, None
+        if not b or not self.batch_kept:
+            self.phase = "idle"
+            return
+        self.summary_seq += 1
+        self.summary = {
+            "id": self.summary_seq,
+            "step_name": b["step_name"],
+            "room": b["room"],
+            "volunteer": b["volunteer"],
+            "reps": b["reps"],
+            "takes": [
+                {
+                    "id": f"{m['session']}/{m['volunteer']}/{m['files']['json']}",
+                    "take_id": m["take_id"],
+                    "activity": m["activity"],
+                    "name": m["activity_name"],
+                    "trial": m["trial"],
+                    "verdict": m["quality"]["verdict"],
+                    "reasons": list(m["quality"]["reasons"]),
+                    "warnings": list(m["quality"]["warnings"]),
+                    "keep": True,
+                }
+                for m in self.batch_kept
+            ],
+        }
+        self.phase = "summary"
+
+    def _need_summary(self, a: dict) -> dict:
+        if self.phase != "summary" or not self.summary or a.get("summary_id") != self.summary["id"]:
+            raise CommandError("หน้าสรุปผลนี้ปิดไปแล้ว")
+        return self.summary
+
+    def _cmd_mark(self, a: dict, who: str) -> None:
+        for t in self._need_summary(a)["takes"]:
+            if t["take_id"] == a.get("take_id"):
+                t["keep"] = bool(a.get("keep"))
+                return
+        raise CommandError("ไม่มีรายการนี้ในหน้าสรุปผล")
+
+    def _cmd_confirm(self, a: dict, who: str) -> None:
+        takes = self._need_summary(a)["takes"]
+        drop = {t["take_id"] for t in takes if not t["keep"]}
+        seen = a.get("drop")  # what the confirming screen showed; the other one may have changed
+        if not isinstance(seen, list) or sorted(map(str, seen)) != sorted(drop):
+            raise CommandError("รายการที่เลือกเปลี่ยนแล้ว ดูอีกครั้งก่อนยืนยัน")
+        metas = [m for m in self.batch_kept if m["take_id"] in drop]
+        if metas:
+            try:
+                problems = self.store.reject(metas, who)
+            except OSError as e:
+                raise CommandError(
+                    f"แก้ labels.csv / manifest.csv ไม่ได้ ปิดโปรแกรมที่เปิดไฟล์อยู่แล้วลองใหม่: {e}"
+                ) from None
+            for msg in problems:
+                self.note(msg)
+            self.counts, self.baselines = self.store.load_counts()
+            if self.last_result and self.last_result["take_id"] in drop:
+                self.last_result["status"] = "discarded"
+        self.note(f"ยืนยันสรุปผล: เก็บ {len(takes) - len(drop)} ทิ้ง {len(drop)} (สั่งจาก {who})")
+        self.phase, self.summary, self.batch_kept = "idle", None, []
 
     # ================================================================== snapshots
     def _live(self, now: float) -> dict:
@@ -593,6 +673,9 @@ class Engine:
             "take": dict(self.take) if self.take else None,
             "batch": dict(self.batch) if self.batch else None,
             "last_result": dict(self.last_result) if self.last_result else None,
+            "summary": {**self.summary, "takes": [dict(t) for t in self.summary["takes"]]}
+            if self.summary
+            else None,
             "link": self._live(now),
             "device": dict(self.device),
             "counts": counts,
