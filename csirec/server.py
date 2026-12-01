@@ -3,10 +3,14 @@
 GET  /            monitor page (the computer next to the Rx)
 GET  /m           remote page (phone)
 GET  /plan        plan editor (rooms, activities, steps outside the PDF plan)
+GET  /history     every recorded take, with heatmaps
+GET  /api/history list of takes              (other devices: PIN in the X-Pin header)
+GET  /api/heatmap?id=  heatmap of one take   (other devices: PIN in the X-Pin header)
 GET  /api/config  settings the pages need (never the PIN)
 GET  /api/qr.svg  QR of the phone address with the PIN in it (this computer only)
 GET  /api/stream  server-sent events, 10 per second (?view=monitor adds waterfall rows)
-POST /api/cmd     {"pin": "...", "action": "start|stop|keep|redo|discard", "args": {...}}
+POST /api/cmd     {"pin": "...", "action": "start|stop|keep|redo|discard|mark|confirm",
+                   "args": {...}}
 GET  /api/plan    the additions to the PDF plan and the kept takes per room / activity
 POST /api/plan    {"pin": "...", "extra": {...}} or {"pin": "...", "reset": true}
 """
@@ -21,8 +25,9 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from . import heatmap, history
 from .engine import CommandError, Engine
 from .qr import qr_svg
 
@@ -31,6 +36,8 @@ STATIC = {
     "/": ("monitor.html", "text/html; charset=utf-8"),
     "/m": ("remote.html", "text/html; charset=utf-8"),
     "/plan": ("plan.html", "text/html; charset=utf-8"),
+    "/history": ("history.html", "text/html; charset=utf-8"),
+    "/takes.js": ("takes.js", "text/javascript; charset=utf-8"),
     "/common.js": ("common.js", "text/javascript; charset=utf-8"),
     "/waterfall.js": ("waterfall.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -101,6 +108,8 @@ def make_server(engine: Engine) -> ThreadingHTTPServer:
                 self._json(200, {**cfg.public(), "remote_urls": urls})
             elif url.path == "/api/plan":
                 self._json(200, engine.plan_info())
+            elif url.path in ("/api/history", "/api/heatmap"):
+                self._dataset(url)
             elif url.path == "/api/qr.svg":
                 if not _is_local(self.client_address[0]):  # the QR carries the PIN
                     return self._send(403, b"forbidden", "text/plain")
@@ -113,6 +122,30 @@ def make_server(engine: Engine) -> ThreadingHTTPServer:
                 self._stream(view == "monitor")
             else:
                 self._send(404, b"not found", "text/plain")
+
+        def _dataset(self, url) -> None:
+            """Recorded data: names volunteers, so other devices must send the PIN. Reads the
+            disk without the engine lock, so a slow Drive folder can't stall the capture."""
+            pin = engine.cfg.pin
+            sent = unquote(self.headers.get("X-Pin", ""))  # URI-encoded by the page
+            if (
+                pin
+                and not _is_local(self.client_address[0])
+                and not hmac.compare_digest(sent.encode(), pin.encode())
+            ):
+                return self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "PIN ไม่ถูกต้อง"})
+            data_dir = engine.cfg.data_dir
+            try:
+                if url.path == "/api/history":
+                    return self._json(200, {"takes": history.scan(data_dir)})
+                take_id = parse_qs(url.query).get("id", [""])[0]
+                try:
+                    path = history.resolve(data_dir, take_id)
+                except ValueError:
+                    return self._json(404, {"ok": False, "error": "ไม่พบรายการนี้"})
+                self._json(200, heatmap.take_view(data_dir, path))
+            except OSError as e:
+                self._json(500, {"ok": False, "error": f"อ่านโฟลเดอร์ dataset ไม่ได้: {e}"})
 
         def _stream(self, with_rows: bool) -> None:
             self.send_response(200)

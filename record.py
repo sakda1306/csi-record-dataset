@@ -5,6 +5,7 @@
     python record.py --config other.toml
     python record.py --list-ports        shows the serial ports of this computer
     python record.py --port COM10        overrides serial.rx_port for this run
+    python record.py --view-only         shows the recorded takes, no board needed
 
 Open the printed /m address on a phone in the same Wi-Fi to control the recording.
 """
@@ -41,6 +42,7 @@ def main() -> int:
     ap.add_argument("--port", help="serial port of the Rx, overrides the config")
     ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--view-only", action="store_true", help="history only, without a board")
     a = ap.parse_args()
 
     if a.list_ports:
@@ -56,17 +58,18 @@ def main() -> int:
 
     session_dir = cfg.data_dir / cfg.session
     try:  # fail now, not after the first take, if the folder can't be written
-        session_dir.mkdir(parents=True, exist_ok=True)
-        probe = session_dir / ".write-test"
-        probe.write_bytes(b"")
-        probe.unlink()
+        if not a.view_only:
+            session_dir.mkdir(parents=True, exist_ok=True)
+            probe = session_dir / ".write-test"
+            probe.write_bytes(b"")
+            probe.unlink()
     except OSError as e:
         print(f"เขียนโฟลเดอร์เก็บข้อมูลไม่ได้: {session_dir}\n  ({e})")
         print("แก้ [storage] data_dir ใน config.toml (ไดรฟ์นั้นมีอยู่ไหม? มีสิทธิ์เขียนไหม?)")
         return 2
 
     # Take the web port before touching any serial port: a second copy stops here.
-    engine = Engine(cfg, port="")
+    engine = Engine(cfg, port="", view_only=a.view_only)
     try:
         srv = make_server(engine)
     except OSError as e:
@@ -76,7 +79,7 @@ def main() -> int:
         )
         return 1
 
-    port = a.port or cfg.rx_port
+    port = "" if a.view_only else a.port or cfg.rx_port
     if port == "auto":
         print("กำลังหาบอร์ด Rx ...")
         port = find_rx(cfg.baud)
@@ -87,21 +90,22 @@ def main() -> int:
             print("เช็กว่าเสียบ Rx แล้วและ Tx เปิดอยู่ หรือใส่ชื่อพอร์ตใน config.toml (serial.rx_port)")
             srv.server_close()
             return 1
-    print(f"Rx: {port}")
+    print("โหมดดูอย่างเดียว (ไม่เปิดพอร์ต Rx)" if a.view_only else f"Rx: {port}")
     engine.port = port
     engine.start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    local = f"http://127.0.0.1:{cfg.port}/"
+    page, remote = ("history", "history") if a.view_only else ("", "m")
+    local = f"http://127.0.0.1:{cfg.port}/{page}"
     print("\n" + "=" * 60)
-    print(f"จอคอม (สัญญาณ):  {local}")
+    print(f"{'จอคอม (ประวัติ)' if a.view_only else 'จอคอม (สัญญาณ)'}:  {local}")
     if cfg.host in ("0.0.0.0", "::"):
         for ip in lan_addresses():
-            print(f"มือถือ (รีโมต):   http://{ip}:{cfg.port}/m")
+            print(f"มือถือ:            http://{ip}:{cfg.port}/{remote}")
         print("  มือถือต้องต่อ Wi-Fi วงเดียวกับคอมนี้" + (f" — PIN {cfg.pin}" if cfg.pin else ""))
     else:
         print(f'server.host = {cfg.host}: มือถือเข้าไม่ได้ (ตั้งเป็น "0.0.0.0" ถ้าจะใช้รีโมต)')
-    print(f"ข้อมูลเก็บที่:    {engine.store.session_dir}")
+    print(f"ข้อมูลเก็บที่:    {cfg.data_dir if a.view_only else engine.store.session_dir}")
     print("กด Ctrl+C เพื่อปิด")
     print("=" * 60 + "\n")
     if cfg.open_browser and not a.no_browser:

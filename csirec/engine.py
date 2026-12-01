@@ -34,11 +34,12 @@ class CommandError(Exception):
 
 
 class Engine:
-    def __init__(self, cfg: Config, port: str):
+    def __init__(self, cfg: Config, port: str, view_only: bool = False):
         cfg, plan_msg = plan.with_saved_extra(cfg)  # the PDF plan + additions from the web
         self.cfg = cfg
         self.plan_rev = 0  # +1 on every plan change: pages reload /api/config
         self.port = port
+        self.view_only = view_only  # history only: no serial port, nothing is recorded
         self.store = Storage(cfg)
         self.lock = threading.RLock()
         self.stop_evt = threading.Event()
@@ -85,7 +86,8 @@ class Engine:
 
     # ================================================================== threads
     def start(self) -> None:
-        threading.Thread(target=self._capture_loop, name="capture", daemon=True).start()
+        if not self.view_only:
+            threading.Thread(target=self._capture_loop, name="capture", daemon=True).start()
         threading.Thread(target=self._tick_loop, name="tick", daemon=True).start()
 
     def stop(self) -> None:
@@ -385,6 +387,7 @@ class Engine:
 
     def set_plan(self, extra: dict) -> None:
         with self.lock:
+            self._need_recorder()
             self._idle_for_plan()
             try:
                 new = plan.build(self.cfg, extra)
@@ -408,12 +411,17 @@ class Engine:
 
     def reset_plan(self) -> None:
         with self.lock:
+            self._need_recorder()
             self._idle_for_plan()
             try:
                 new = plan.reset_extra(self.cfg)
             except OSError as e:
                 raise CommandError(f"รีเซ็ตแผนไม่ได้: {e}") from None
             self._swap_cfg(new, "กลับไปใช้แผน PDF (ไฟล์แผนเดิมย้ายไปเป็น plan-extra_old_*)")
+
+    def _need_recorder(self) -> None:
+        if self.view_only:
+            raise CommandError("โหมดดูอย่างเดียว บันทึกหรือแก้แผนไม่ได้")
 
     def _idle_for_plan(self) -> None:
         if self.phase != "idle":
@@ -432,6 +440,7 @@ class Engine:
     # ================================================================== commands
     def command(self, action: str, args: dict, who: str = "remote") -> dict:
         with self.lock:
+            self._need_recorder()
             fn = {
                 "start": self._cmd_start,
                 "stop": self._cmd_stop,
@@ -668,6 +677,7 @@ class Engine:
             counts.setdefault(r, {}).setdefault(v, {})[a] = n
         return {
             "server_time": now,
+            "view_only": self.view_only,
             "phase": self.phase,
             "phase_end": self.phase_end,
             "take": dict(self.take) if self.take else None,
