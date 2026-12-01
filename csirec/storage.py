@@ -12,7 +12,10 @@ Layout (the data plan §9, recordings/<session>/<volunteer>/):
 from __future__ import annotations
 
 import csv
+import datetime as dt
+import io
 import json
+import os
 import re
 import shutil
 import time
@@ -65,6 +68,63 @@ def _blank(v) -> object:
     return "" if v is None else v
 
 
+def _rows(path: Path) -> list[dict]:
+    """Rows of a dataset CSV. Excel saves them with a BOM, which utf-8-sig drops."""
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _without_rows(path: Path, column: str, values: set[str]) -> tuple[bytes, bytes] | None:
+    """(bytes now, bytes without the records whose column is in values), None if none match.
+    Other records keep their exact bytes; a quoted field may span several lines."""
+    if not path.exists():
+        return None
+    old = path.read_bytes()
+    used: list[str] = []
+
+    def lines():
+        for line in io.StringIO(old.decode("utf-8"), newline=""):
+            used.append(line)
+            yield line
+
+    reader = csv.reader(lines())
+    kept: list[str] = []
+    header: list[str] | None = None
+    dropped = False
+    for row in reader:
+        if header is None:
+            header = [row[0].removeprefix("\ufeff"), *row[1:]]
+            at = header.index(column) if column in header else len(header)
+            kept += used
+        elif at < len(row) and row[at] in values:
+            dropped = True
+        else:
+            kept += used
+        used.clear()
+    return (old, "".join(kept).encode("utf-8")) if dropped else None
+
+
+def _replace_all(changes: list[tuple[Path, bytes, bytes]]) -> None:
+    """Swaps in every new file, or none of them (e.g. one is open in Excel on Windows)."""
+    temps = [path.with_name(path.name + ".tmp") for path, _, _ in changes]
+    done: list[tuple[Path, bytes]] = []
+    try:
+        for tmp, (_, _, new) in zip(temps, changes, strict=True):
+            tmp.write_bytes(new)
+        for tmp, (path, old, _) in zip(temps, changes, strict=True):
+            os.replace(tmp, path)
+            done.append((path, old))
+    except OSError:
+        for path, old in done:
+            path.write_bytes(old)
+        raise
+    finally:
+        for tmp in temps:
+            tmp.unlink(missing_ok=True)
+
+
 class Storage:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -78,14 +138,23 @@ class Storage:
         baseline file of each round (room, volunteer)."""
         counts: Counter = Counter()
         baselines: dict[tuple[str, str], str] = {}
-        if self.labels.exists():
-            with self.labels.open(encoding="utf-8", newline="") as fh:
-                for row in csv.DictReader(fh):
-                    key = (row["room"], row["volunteer"])
-                    counts[(*key, row["action"])] += 1
-                    if self._is_baseline(row["action"]):
-                        baselines[key] = row["file"]
+        for row in _rows(self.labels):
+            key = (row["room"], row["volunteer"])
+            counts[(*key, row["action"])] += 1
+            if self._is_baseline(row["action"]):
+                baselines[key] = row["file"]
         return counts, baselines
+
+    def next_trial(self, room: str, volunteer: str, action: str) -> int:
+        """One more than the highest trial kept for this room, volunteer and action. Counting
+        rows is not enough: a rejected take leaves a gap and would repeat a number."""
+        used = [
+            int(row["trial"])
+            for row in _rows(self.labels)
+            if (row["room"], row["volunteer"], row["action"]) == (room, volunteer, action)
+            and row["trial"].isdigit()
+        ]
+        return max(used, default=0) + 1
 
     def _is_baseline(self, action: str) -> bool:
         try:
@@ -145,7 +214,7 @@ class Storage:
     def _append(self, path: Path, fields: list[str], row: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
-            with path.open(encoding="utf-8", newline="") as fh:
+            with path.open(encoding="utf-8-sig", newline="") as fh:
                 header = next(csv.reader(fh), None)
             if header and header != fields:  # written by an older version: keep it aside
                 old = path.with_name(f"{path.stem}_old_{time.strftime('%Y%m%d%H%M%S')}.csv")
@@ -214,15 +283,49 @@ class Storage:
             },
         )
 
+    def reject(self, metas: list[dict], by: str) -> list[str]:
+        """Takes kept takes out of the dataset: their rows leave labels.csv and the manifests,
+        their files move to _discarded/. Raises OSError with nothing changed when a CSV can't
+        be rewritten; returns messages for files that could not be moved afterwards."""
+        wanted = [(self.labels, "file", {m["file"] for m in metas})]
+        for session in sorted({m["session"] for m in metas}):
+            ids = {m["take_id"] for m in metas if m["session"] == session}
+            wanted.append((self.cfg.data_dir / session / "manifest.csv", "take_id", ids))
+        changes = []
+        for path, column, values in wanted:
+            found = _without_rows(path, column, values)
+            if found:
+                changes.append((path, *found))
+        _replace_all(changes)
+
+        problems: list[str] = []
+        at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        for m in metas:
+            session_dir = self.cfg.data_dir / m["session"]
+            paths = {k: session_dir / m["volunteer"] / name for k, name in m["files"].items()}
+            try:
+                meta = {**m, "discarded": {"at": at, "by": by}}
+                if paths["json"].exists():
+                    paths["json"].write_text(
+                        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                self._move_to_discarded(session_dir, paths.values())
+            except OSError as e:
+                problems.append(f"ย้าย {m['take_id']} ไป _discarded ไม่ได้: {e}")
+        return problems
+
     def discard(self, paths: dict) -> None:
         if not self.cfg.keep_discarded:
             for p in paths.values():
                 Path(p).unlink(missing_ok=True)
             return
-        dest = self.session_dir / "_discarded"
+        self._move_to_discarded(self.session_dir, paths.values())
+
+    def _move_to_discarded(self, session_dir: Path, paths) -> None:
+        dest = session_dir / "_discarded"
         dest.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%H%M%S")
-        for p in map(Path, paths.values()):
+        for p in map(Path, paths):
             if p.exists():
                 target = dest / f"{p.parent.name}__{p.stem}__{stamp}{p.suffix}"
                 shutil.move(str(p), target)

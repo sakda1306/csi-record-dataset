@@ -300,7 +300,8 @@ class Engine:
                 "csv_row": int(np.searchsorted(times, cue_off)) if times.size else None,
                 "note": "sound/flash at this time; the movement starts right after it",
             }
-        paths = self.store.write_take(meta, frames, kept, min_trial=self.counts[(*rnd, act.id)] + 1)
+        trial = self.store.next_trial(*rnd, act.id)
+        paths = self.store.write_take(meta, frames, kept, min_trial=trial)
         self.pending = {"meta": meta, "paths": paths}
         self.last_result = {
             "seq": tk["seq"],
