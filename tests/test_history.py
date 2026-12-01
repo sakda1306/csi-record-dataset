@@ -177,3 +177,10 @@ def test_server_serves_takes_script(tmp_path, monkeypatch):
         status, headers, body = get("/takes.js")
         assert status == 200 and headers["Content-Type"].startswith("text/javascript")
         assert b"function heatColor" in body
+
+
+def test_server_serves_history_page(tmp_path, monkeypatch):
+    with serve(make_cfg(tmp_path), monkeypatch, local=False) as get:
+        status, headers, body = get("/history")  # the page itself holds no data
+        assert status == 200 and headers["Content-Type"].startswith("text/html")
+        assert b"<html" in body and b"/takes.js" in body
