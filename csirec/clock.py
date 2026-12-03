@@ -17,7 +17,7 @@ class ModeTiming:
     drift_step_max_s: float | None
 
 
-TIMING = {"serial": ModeTiming(0.25, 0.25, None), "udp": ModeTiming(10.0, 1.0, 0.001)}
+TIMING = {"serial": ModeTiming(10.0, 0.25, None), "udp": ModeTiming(10.0, 1.0, 0.001)}
 
 
 class AnchorClock:
