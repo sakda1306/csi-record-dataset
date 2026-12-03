@@ -277,13 +277,17 @@ def test_switch_starts_serial_when_running_and_clears_live_data(tmp_path):
         e.command("source", {"mode": "serial"}, "local")
         assert e.mode == "serial" and e.sources["serial"].started == 1
         assert not e.recent and not e.amp_recent and not e.device
-        assert e.clock.max_lag_s == 0.25
+        assert e.clock.max_lag_s == 10.0 and e.clock.drift_step_max_s is None
         assert json.loads((tmp_path / "local-state.json").read_text())["source"] == "serial"
         assert "แหล่งข้อมูล: USB Serial" in e.log[-1]
         e.command("source", {"mode": "serial"}, "local")  # same mode: nothing happens
         assert e.sources["serial"].started == 1
         e.command("source", {"mode": "udp"}, "local")
-        assert e.clock.max_lag_s == 10.0 and "แหล่งข้อมูล: Raspberry Pi (UDP)" in e.log[-1]
+        assert (
+            e.clock.max_lag_s == 10.0
+            and e.clock.drift_step_max_s == 0.001
+            and "แหล่งข้อมูล: Raspberry Pi (UDP)" in e.log[-1]
+        )
         assert e.sources["serial"].stopped and not e.sources["udp"].stopped  # UDP stays on
     finally:
         e.stop()

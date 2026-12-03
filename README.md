@@ -165,7 +165,7 @@ data_dir = "G:/My Drive/Final-Project/dataset"  # Google Drive ที่ sync �
   - `label`: `fall` / `normal` และ `none` สำหรับห้องว่าง (ไม่ใช่คลาส) ส่วนเคลื่อนไหวอิสระมี note `ไม่ใช้ฝึก`
   - `action_start_s`, `action_end_s` = วินาทีที่ท่าเริ่มและจบจริง **ประมาณจากการเคลื่อนไหวใน CSI** (ช่วงละ 0.25 s) ไม่ใช่การจดด้วยมือ ถ้าต้องการแก้ ให้แก้ในไฟล์นี้ได้เลย
   - ห้อง C ใช้ทดสอบข้ามห้องเท่านั้น ตอนแบ่งข้อมูลห้ามเอาไปฝึก
-- **`.json`** ที่สำคัญ: `room`, `room_setup`, `test_only`, `label`, `activity`, `volunteer`, `people_in_room`, `trial`, `cue.offset_s` (วินาทีที่ให้สัญญาณ นับจากต้นไฟล์), `cue.csv_row` (แถวใน CSV ณ เวลานั้น), `action_start_s/end_s`, `baseline_file`, `quality.*`, `device.rx_mac`, `transport` (ดู[บันทึกผ่าน Raspberry Pi](#บันทึกผ่าน-raspberry-pi))
+- **`.json`** ที่สำคัญ: `recorder` (`version`, `commit`, `dirty` — take ที่ไม่มีฟิลด์นี้คือข้อมูลที่เก็บก่อนปรับปรุงรุ่น 0.2.0), `room`, `room_setup`, `test_only`, `label`, `activity`, `volunteer`, `people_in_room`, `trial`, `cue.offset_s` (วินาทีที่ให้สัญญาณ นับจากต้นไฟล์), `cue.csv_row` (แถวใน CSV ณ เวลานั้น), `action_start_s/end_s`, `baseline_file`, `quality.*`, `device.rx_mac`, `transport` (ดู[บันทึกผ่าน Raspberry Pi](#บันทึกผ่าน-raspberry-pi))
 - **`.bin`** อ่านได้ด้วย `csirec.csi_serial.FrameReader` (ตัวเดียวกับใน `firmware/tools` ของ repo):
 
 ```python

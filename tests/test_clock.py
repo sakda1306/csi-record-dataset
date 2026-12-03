@@ -34,11 +34,11 @@ def test_rx_reboot_and_wrap_reanchor():
     assert c.frame_time(50.02, 3_000_000_000) == pytest.approx(50.02)  # reboot: jump, re-anchor
 
 
-def test_serial_limits_match_old_behaviour():
+def test_serial_reanchors_beyond_max_lag():
     c = AnchorClock(TIMING["serial"].max_lag_s)
     c.frame_time(10.0, 0)
-    assert c.frame_time(10.3, 10_000) == pytest.approx(10.3)  # 0.29 s late: re-anchor (as before)
-    assert c.frame_time(10.31, 20_000) == pytest.approx(10.31)
+    assert c.frame_time(20.5, 10_000) == pytest.approx(20.5)  # > 10 s late: re-anchor
+    assert c.frame_time(20.51, 20_000) == pytest.approx(20.51)
 
 
 def congested(c, lag_s=0.15):
@@ -80,6 +80,21 @@ def test_udp_tracks_slow_drift_with_the_cap():
 
 
 def test_mode_timing_keeps_serial_limits():
-    assert TIMING["serial"].max_lag_s == 0.25 and TIMING["serial"].finish_grace_s == 0.25
+    assert TIMING["serial"].max_lag_s == 10.0 and TIMING["serial"].finish_grace_s == 0.25
     assert TIMING["serial"].drift_step_max_s is None
     assert TIMING["udp"].drift_step_max_s == 0.001
+
+
+def test_serial_survives_3s_pc_stall_without_compressing_timestamps():
+    c = make_clock("serial")
+    out = []
+    # 1 s normal at 100 Hz (frames 0..99)
+    for i in range(100):
+        out.append(c.frame_time(100.0 + i * 0.01, i * 10_000))
+    # PC stalls for 3 s; frames 100..399 arrive together in one burst at t=104.0
+    for i in range(100, 400):
+        out.append(c.frame_time(104.0, i * 10_000))
+    # 1 s normal after stall (frames 400..499)
+    for i in range(400, 500):
+        out.append(c.frame_time(100.0 + i * 0.01, i * 10_000))
+    assert all(abs((b - a) - 0.01) < 1e-6 for a, b in pairwise(out))

@@ -1,6 +1,6 @@
 [project]
 name = "csi-record-dataset"
-version = "0.1.0"
+version = "0.2.0"
 description = "Records the CSI dataset with a phone remote and a live monitor"
 requires-python = ">=3.11"
 dependencies = [
