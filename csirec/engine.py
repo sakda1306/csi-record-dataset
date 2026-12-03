@@ -26,6 +26,7 @@ from .csi_serial import Frame, LinkStats
 from .quality import DATA_SC, amplitudes, dedupe, evaluate
 from .sources import SerialSource, UdpSource
 from .storage import Storage
+from .version import recorder_info
 
 LIVE_STATS_S = 5.0
 ROW_STEP = 2  # monitor waterfall gets every 2nd frame (50 Hz)
@@ -53,6 +54,7 @@ class Engine:
         self.plan_rev = 0  # +1 on every plan change: pages reload /api/config
         self.port = port
         self.view_only = view_only  # history only: no source is opened, nothing is recorded
+        self.recorder = recorder_info()
         self.store = Storage(cfg)
         self.lock = threading.RLock()
         self._switch_lock = threading.Lock()  # one start/stop/switch of sources at a time
@@ -330,6 +332,7 @@ class Engine:
         rnd = (room.id, tk["volunteer"])
         meta = {
             "schema": 2,
+            "recorder": dict(self.recorder),
             "frame_format": "csi_rx serial frame v2 (see firmware/csi_rx/csi_rx.ino)",
             "session": self.cfg.session,
             "location": self.cfg.location,
