@@ -23,7 +23,7 @@ session = "{session}"
 write_csv = true
 [timing]
 countdown_s = 1
-duration_s = 4
+duration_s = {duration}
 cue_s = 2
 rest_s = 1
 [quality]
@@ -63,12 +63,11 @@ reps = 4
 STEP_BASELINE, STEP_FALL, STEP_SLOW = 0, 1, 2
 
 
-def make_cfg(tmp_path, auto="true", review="false", session="test"):
+def make_cfg(tmp_path, auto="true", review="false", session="test", extra="", duration=4):
     p = tmp_path / f"{session}.toml"
     data = (tmp_path / "data").as_posix()
-    p.write_text(
-        MINI.format(data=data, auto=auto, review=review, session=session), encoding="utf-8"
-    )
+    text = MINI.format(data=data, auto=auto, review=review, session=session, duration=duration)
+    p.write_text(text + extra, encoding="utf-8")
     return config_mod.load(p)
 
 
@@ -419,6 +418,9 @@ def run_batch(engine, i):
     while True:
         acts.append(engine.take["activity"])
         i = run_take(engine, i)
+        if engine.phase == "summary":  # accept every take
+            sid = engine.summary["id"]
+            engine.command("confirm", {"summary_id": sid, "drop": []})
         if engine.phase == "idle":
             return i, acts
         assert engine.phase == "rest", engine.phase

@@ -98,6 +98,8 @@ class Config:
     cue_vibrate: bool
     cue_flash_s: float
     window_s: float
+    source_mode: str = "serial"  # "serial" (USB) or "udp" (Raspberry Pi); local-state.json wins
+    udp_port: int = 5005
     rooms: list[Room] = field(default_factory=list)
     activities: list[Activity] = field(default_factory=list)
     steps: list[Step] = field(default_factory=list)
@@ -156,6 +158,7 @@ def _get(d: dict, key: str, typ, default=None, where: str = ""):
     return v
 
 
+SOURCE_MODES = ("serial", "udp")
 KNOWN_KEYS = {
     "serial": {"rx_port", "baud", "rate_hz"},
     "server": {"host", "port", "pin", "open_browser"},
@@ -171,6 +174,7 @@ KNOWN_KEYS = {
     },
     "cue": {"sound", "speech", "vibrate", "flash_s"},
     "display": {"window_s"},
+    "source": {"mode", "udp_port"},
 }
 LIST_KEYS = {
     "activities": {
@@ -402,6 +406,7 @@ def from_raw(raw: dict, path: Path, extra: dict | None = None) -> Config:
     q = raw.get("quality", {})
     cu = raw.get("cue", {})
     dp = raw.get("display", {})
+    src = raw.get("source", {})
 
     defaults = {
         "countdown_s": _get(tm, "countdown_s", float, 5.0, "timing"),
@@ -479,6 +484,12 @@ def from_raw(raw: dict, path: Path, extra: dict | None = None) -> Config:
     port = _get(sv, "port", int, 8765, "server")
     if not 1 <= port <= 65535:
         raise ConfigError(f"server.port {port} is out of range")
+    source_mode = _get(src, "mode", str, "serial", "source")
+    if source_mode not in SOURCE_MODES:
+        raise ConfigError(f'source.mode {source_mode!r}: use "serial" or "udp"')
+    udp_port = _get(src, "udp_port", int, 5005, "source")
+    if not 1 <= udp_port <= 65535:
+        raise ConfigError(f"source.udp_port {udp_port} is out of range")
 
     return Config(
         path=path,
@@ -505,6 +516,8 @@ def from_raw(raw: dict, path: Path, extra: dict | None = None) -> Config:
         cue_vibrate=_get(cu, "vibrate", bool, True, "cue"),
         cue_flash_s=_get(cu, "flash_s", float, 1.5, "cue"),
         window_s=_get(dp, "window_s", float, 10.0, "display"),
+        source_mode=source_mode,
+        udp_port=udp_port,
         rooms=rooms,
         activities=acts,
         steps=steps,

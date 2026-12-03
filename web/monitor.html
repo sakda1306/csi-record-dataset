@@ -111,12 +111,14 @@
   .out-row .muted { text-align: right; }
   #plan-link { color: var(--text); text-decoration: none; min-height: 32px; }
   #plan-link:hover { border-color: var(--info); }
-  #plan-link[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+  #plan-link[aria-disabled="true"], #history-link[aria-disabled="true"] { opacity: .45; pointer-events: none; }
   .log { font-family: Consolas, Menlo, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; max-height: 140px; overflow: auto; margin-top: 6px; }
   details > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   .keys { font-size: 13px; color: var(--muted); }
   kbd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
   .flash .t { font-size: 22vw; line-height: 1; } .flash .s { font-size: 4vw; }
+  #summary { position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: var(--bg); padding: 14px 18px 0; }
+  #history-link { color: var(--text); text-decoration: none; min-height: 32px; }
 
   @media (max-width: 1000px), (max-height: 600px) {   /* small screens: stack and let the page scroll */
     html, body { height: auto; }
@@ -131,9 +133,11 @@
   <h1>CSI Dataset Recorder</h1>
   <span class="chip" id="round" title="รอบปัจจุบัน (ห้อง · อาสาสมัคร)">–</span>
   <span class="chip" id="link"><span class="dot"></span><span>–</span></span>
+  <span class="src-picker" id="src-picker" role="group" aria-label="แหล่งข้อมูล CSI"></span>
   <span class="chip" id="chan" title="ช่อง Wi-Fi ที่ Tx ส่ง และที่ Rx รับอยู่จริง">ช่อง –</span>
   <span class="chip" id="conn">กำลังเชื่อมต่อ…</span>
   <a class="chip" id="plan-link" href="/plan" title="เพิ่มห้อง ท่า หรือขั้นนอกแผน PDF และปรับเวลา">แก้แผน</a>
+  <a class="chip" id="history-link" href="/history" title="รายการที่บันทึกทั้งหมด">ประวัติ</a>
   <span class="chip" id="session">–</span>
   <span class="chip" id="datadir">–</span>
   <span class="grow"></span>
@@ -197,6 +201,7 @@
   </aside>
 </main>
 
+<div id="summary" role="dialog" aria-label="สรุปผลการบันทึก" hidden></div>
 <div class="flash" id="flash"><div class="t" id="flash-t"></div><div class="s" id="flash-s"></div></div>
 <div class="overlay" id="qr-box" hidden>
   <img class="qr-big" src="/api/qr.svg" alt="QR สำหรับมือถือ">
@@ -210,12 +215,28 @@
 
 <script src="/common.js"></script>
 <script src="/waterfall.js"></script>
+<script src="/takes.js"></script>
+<script src="/source.js"></script>
 <script>
 "use strict";
 const rows = [];        // {t, a: Uint8Array(52)}
 const motion = [];      // [t, value]
 const marks = new Map(); // seq -> {t_start, t_end, cue_at}
 let flashUntil = 0;
+
+const summaryView = SummaryView($("#summary"), {
+  onMark: (take_id, keep, summary_id) => summaryCmd("mark", { summary_id, take_id, keep }),
+  onConfirm: (drop, summary_id) => summaryCmd("confirm", { summary_id, drop }),
+});
+async function pickSource(mode) {
+  try { await api("source", { mode }); srcErr = ""; }
+  catch (e) { srcErr = e.message; setTimeout(() => { if (srcErr === e.message) srcErr = ""; }, 6000); }
+}
+let srcErr = "";
+async function summaryCmd(action, args) {
+  try { await api(action, args); summaryView.showError(""); }
+  catch (e) { summaryView.showError(e.message); }
+}
 
 const PALETTE = (() => {  // turbo, 256 entries (web/waterfall.js)
   const out = new Uint8Array(256 * 3);
@@ -256,9 +277,8 @@ function render(st) {
   // header
   const lk = $("#link");
   lk.querySelector(".dot").className = "dot bg-" + L.status;
-  lk.querySelector("span:last-child").textContent =
-    !L.port_ok ? `Rx ${L.port}: ไม่ได้เชื่อมต่อ` :
-    L.status === "none" ? `Rx ${L.port}: ไม่มีสัญญาณจาก Tx` : `Rx ${L.port}: ${L.rate_hz} Hz`;
+  lk.querySelector("span:last-child").textContent = linkLine(L);
+  renderSourcePicker($("#src-picker"), L, st.phase, pickSource);
   $("#conn").textContent = "เชื่อมต่อแล้ว";
   // tiles
   setTile("#t-rate", L.rate_hz, 0, " Hz", L.rate_hz >= q.min_rate_hz ? "ok" : L.rate_hz >= .8 * q.min_rate_hz ? "warn" : "bad");
@@ -285,6 +305,8 @@ function render(st) {
   stage.className = "panel stage ph-" + st.phase;
   const idle = st.phase === "idle";
   $("#plan-link").setAttribute("aria-disabled", String(!idle));
+  // leaving this page mid-batch would take the countdown, the cue sound and the flash with it
+  $("#history-link").setAttribute("aria-disabled", String(!idle && st.phase !== "summary"));
   $("#plan-link").title = idle ? "เพิ่มห้อง ท่า หรือขั้นนอกแผน PDF และปรับเวลา" : "หยุดบันทึกก่อนแก้แผน";
   const tk = st.take, b = st.batch;
   const rd = b || st.round;
@@ -313,11 +335,18 @@ function render(st) {
     const r = st.last_result;
     title = r.verdict !== "pass" ? "ไม่ผ่าน" : r.warnings?.length ? "ผ่าน (มีคำเตือน)" : "ผ่าน";
     big = ""; sub = "เลือกบนมือถือ: เก็บ / บันทึกใหม่ / ทิ้ง  (หรือกด K / R / D)";
+  } else if (st.phase === "summary") {
+    title = "ตรวจสรุปผล";
   } else if (st.phase === "rest") {
     const b = st.batch;
     title = "พัก กลับสู่ท่าเริ่มต้น"; big = Math.max(0, Math.ceil(st.phase_end - now));
     sub = `ถัดไป: ${b.step_name} ครั้ง ${b.done + 1}/${b.reps}`;
   }
+  if (st.view_only) {
+    phase = "โหมดดูอย่างเดียว"; title = "ไม่ได้บันทึก";
+    sub = "กดปุ่ม ประวัติ ด้านบนเพื่อดูรายการที่บันทึกไว้";
+  }
+  summaryView.render(st.summary);
   if (tk && !tl.hidden) drawTimeline(tl, tk, st.phase);
   $("#phase").textContent = phase;
   $("#title").textContent = title;
@@ -326,7 +355,8 @@ function render(st) {
   $("#big").style.color = st.phase === "recording" && tk.cue_at && now >= tk.cue_at && now < tk.cue_at + 1.5 ? "var(--bad)" : "";
   $("#sub").textContent = sub;
   const ban = $("#banner");
-  const warn = !L.port_ok ? `เชื่อมต่อ Rx (${L.port}) ไม่ได้: ${L.port_error}` :
+  const dev = L.source === "udp" ? "Pi" : "Rx";
+  const warn = st.view_only ? "" : srcErr ? srcErr : !L.port_ok ? `เชื่อมต่อ ${dev}${L.port ? ` (${L.port})` : ""} ไม่ได้: ${L.port_error}` :
     L.status === "none" ? "ไม่มีสัญญาณจาก Tx — เช็กไฟ Tx" :
     L.status === "bad" ? `สัญญาณแย่ (${L.rate_hz} Hz) — ข้อมูลที่บันทึกตอนนี้จะไม่ผ่าน` : "";
   ban.textContent = warn; ban.classList.toggle("on", !!warn);
@@ -575,6 +605,8 @@ document.addEventListener("keydown", async (e) => {
     if (e.key === "Escape") $("#qr-box").hidden = true;
     return;
   }
+  if (e.key === "Escape" && closeZoom()) return;
+  if (App.status?.phase === "summary") return;  // no shortcuts: a take is ticked off by clicking
   if (e.key.toLowerCase() === "m") { setWfMode(wfMode === "amp" ? "change" : "amp"); return; }
   const map = { k: "keep", r: "redo", d: "discard", escape: "stop" };
   const action = map[e.key.toLowerCase()];

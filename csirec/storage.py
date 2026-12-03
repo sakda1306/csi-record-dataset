@@ -12,7 +12,10 @@ Layout (the data plan §9, recordings/<session>/<volunteer>/):
 from __future__ import annotations
 
 import csv
+import datetime as dt
+import io
 import json
+import os
 import re
 import shutil
 import time
@@ -58,11 +61,69 @@ MANIFEST_FIELDS = [
     "bin",
     "csv",
     "json",
+    "transport",
 ]
 
 
 def _blank(v) -> object:
     return "" if v is None else v
+
+
+def _rows(path: Path) -> list[dict]:
+    """Rows of a dataset CSV. Excel saves them with a BOM, which utf-8-sig drops."""
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _without_rows(path: Path, column: str, values: set[str]) -> tuple[bytes, bytes] | None:
+    """(bytes now, bytes without the records whose column is in values), None if none match.
+    Other records keep their exact bytes; a quoted field may span several lines."""
+    if not path.exists():
+        return None
+    old = path.read_bytes()
+    used: list[str] = []
+
+    def lines():
+        for line in io.StringIO(old.decode("utf-8"), newline=""):
+            used.append(line)
+            yield line
+
+    reader = csv.reader(lines())
+    kept: list[str] = []
+    header: list[str] | None = None
+    dropped = False
+    for row in reader:
+        if header is None:
+            header = [row[0].removeprefix("\ufeff"), *row[1:]]
+            at = header.index(column) if column in header else len(header)
+            kept += used
+        elif at < len(row) and row[at] in values:
+            dropped = True
+        else:
+            kept += used
+        used.clear()
+    return (old, "".join(kept).encode("utf-8")) if dropped else None
+
+
+def _replace_all(changes: list[tuple[Path, bytes, bytes]]) -> None:
+    """Swaps in every new file, or none of them (e.g. one is open in Excel on Windows)."""
+    temps = [path.with_name(path.name + ".tmp") for path, _, _ in changes]
+    done: list[tuple[Path, bytes]] = []
+    try:
+        for tmp, (_, _, new) in zip(temps, changes, strict=True):
+            tmp.write_bytes(new)
+        for tmp, (path, old, _) in zip(temps, changes, strict=True):
+            os.replace(tmp, path)
+            done.append((path, old))
+    except OSError:
+        for path, old in done:
+            path.write_bytes(old)
+        raise
+    finally:
+        for tmp in temps:
+            tmp.unlink(missing_ok=True)
 
 
 class Storage:
@@ -78,14 +139,23 @@ class Storage:
         baseline file of each round (room, volunteer)."""
         counts: Counter = Counter()
         baselines: dict[tuple[str, str], str] = {}
-        if self.labels.exists():
-            with self.labels.open(encoding="utf-8", newline="") as fh:
-                for row in csv.DictReader(fh):
-                    key = (row["room"], row["volunteer"])
-                    counts[(*key, row["action"])] += 1
-                    if self._is_baseline(row["action"]):
-                        baselines[key] = row["file"]
+        for row in _rows(self.labels):
+            key = (row["room"], row["volunteer"])
+            counts[(*key, row["action"])] += 1
+            if self._is_baseline(row["action"]):
+                baselines[key] = row["file"]
         return counts, baselines
+
+    def next_trial(self, room: str, volunteer: str, action: str) -> int:
+        """One more than the highest trial kept for this room, volunteer and action. Counting
+        rows is not enough: a rejected take leaves a gap and would repeat a number."""
+        used = [
+            int(row["trial"])
+            for row in _rows(self.labels)
+            if (row["room"], row["volunteer"], row["action"]) == (room, volunteer, action)
+            and row["trial"].isdigit()
+        ]
+        return max(used, default=0) + 1
 
     def _is_baseline(self, action: str) -> bool:
         try:
@@ -142,20 +212,46 @@ class Storage:
         return {k: str(p) for k, p in paths.items()}
 
     # ------------------------------------------------------------------ keep / discard
-    def _append(self, path: Path, fields: list[str], row: dict) -> None:
+    def _append(
+        self, path: Path, fields: list[str], row: dict, defaults: dict | None = None
+    ) -> None:
+        """Appends a row. A file whose header is a strict prefix of `fields` is upgraded in
+        place when `defaults` (values for the new columns) is given; any other header
+        mismatch sets the old file aside."""
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
-            with path.open(encoding="utf-8", newline="") as fh:
+            with path.open(encoding="utf-8-sig", newline="") as fh:
                 header = next(csv.reader(fh), None)
-            if header and header != fields:  # written by an older version: keep it aside
-                old = path.with_name(f"{path.stem}_old_{time.strftime('%Y%m%d%H%M%S')}.csv")
-                path.rename(old)
+            if header and header != fields:
+                upgraded = defaults is not None and fields[: len(header)] == header
+                if upgraded:
+                    upgraded = self._upgrade(path, fields, defaults)
+                if not upgraded:  # written by an older version: keep it aside
+                    stamp = time.strftime("%Y%m%d%H%M%S")
+                    path.rename(path.with_name(f"{path.stem}_old_{stamp}.csv"))
         new = not path.exists()
         with path.open("a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=fields)
             if new:
                 w.writeheader()
             w.writerow(row)
+
+    @staticmethod
+    def _upgrade(path: Path, fields: list[str], defaults: dict) -> bool:
+        """Rewrites a CSV with the new trailing columns. False when a row can't be carried over
+        cleanly (nothing is changed then). OSError from the file swap propagates."""
+        raw = path.read_bytes()
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        if any(None in r for r in rows):  # a hand-edited row longer than the header
+            return False
+        out = io.StringIO(newline="")
+        w = csv.DictWriter(out, fieldnames=fields, lineterminator="\r\n")
+        w.writeheader()
+        for r in rows:
+            w.writerow({**defaults, **{k: ("" if v is None else v) for k, v in r.items()}})
+        _replace_all([(path, raw, out.getvalue().encode("utf-8"))])
+        return True
 
     def keep(self, take: dict, kept_by: str) -> None:
         q = take["quality"]
@@ -188,7 +284,9 @@ class Storage:
                 "bin": f"{vol}/{take['files']['bin']}",
                 "csv": f"{vol}/{take['files']['csv']}" if "csv" in take["files"] else "",
                 "json": f"{vol}/{take['files']['json']}",
+                "transport": take.get("transport", "serial"),
             },
+            {"transport": "serial"},
         )
         notes = [take.get("note", "")]
         if not take.get("train", True):
@@ -214,15 +312,49 @@ class Storage:
             },
         )
 
+    def reject(self, metas: list[dict], by: str) -> list[str]:
+        """Takes kept takes out of the dataset: their rows leave labels.csv and the manifests,
+        their files move to _discarded/. Raises OSError with nothing changed when a CSV can't
+        be rewritten; returns messages for files that could not be moved afterwards."""
+        wanted = [(self.labels, "file", {m["file"] for m in metas})]
+        for session in sorted({m["session"] for m in metas}):
+            ids = {m["take_id"] for m in metas if m["session"] == session}
+            wanted.append((self.cfg.data_dir / session / "manifest.csv", "take_id", ids))
+        changes = []
+        for path, column, values in wanted:
+            found = _without_rows(path, column, values)
+            if found:
+                changes.append((path, *found))
+        _replace_all(changes)
+
+        problems: list[str] = []
+        at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        for m in metas:
+            session_dir = self.cfg.data_dir / m["session"]
+            paths = {k: session_dir / m["volunteer"] / name for k, name in m["files"].items()}
+            try:
+                meta = {**m, "discarded": {"at": at, "by": by}}
+                if paths["json"].exists():
+                    paths["json"].write_text(
+                        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                self._move_to_discarded(session_dir, paths.values())
+            except OSError as e:
+                problems.append(f"ย้าย {m['take_id']} ไป _discarded ไม่ได้: {e}")
+        return problems
+
     def discard(self, paths: dict) -> None:
         if not self.cfg.keep_discarded:
             for p in paths.values():
                 Path(p).unlink(missing_ok=True)
             return
-        dest = self.session_dir / "_discarded"
+        self._move_to_discarded(self.session_dir, paths.values())
+
+    def _move_to_discarded(self, session_dir: Path, paths) -> None:
+        dest = session_dir / "_discarded"
         dest.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%H%M%S")
-        for p in map(Path, paths.values()):
+        for p in map(Path, paths):
             if p.exists():
                 target = dest / f"{p.parent.name}__{p.stem}__{stamp}{p.suffix}"
                 shutil.move(str(p), target)

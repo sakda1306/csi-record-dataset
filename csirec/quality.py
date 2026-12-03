@@ -78,16 +78,24 @@ def evaluate(
     cfg,
     checksum_errors: int = 0,
     ends_still: bool = True,
+    gw_lost: int = 0,
+    lags_s: Sequence[float] = (),
 ) -> dict:
     """Quality of one take. frames are (host time relative to take start, Frame)."""
     kept, st = dedupe(frames, cfg.rate_hz)
+    # packets lost between the Pi and the PC also show up as air/uart gaps: split them out
+    air_lost = max(0, st.air_lost - gw_lost)
+    total = len(kept) + st.air_lost
     q: dict = {
         "frames": len(kept),
         "frames_expected": round(cfg.rate_hz * duration_s),
         "duplicates": st.duplicates,
-        "air_lost": st.air_lost,
-        "air_loss_pct": round(st.air_loss_pct, 2),
-        "uart_lost": st.uart_lost,
+        "air_lost": air_lost,
+        "air_loss_pct": round(100.0 * air_lost / total if total else 0.0, 2),
+        "gw_lost": gw_lost,
+        "total_loss_pct": round(st.air_loss_pct, 2),
+        "uart_lost": max(0, st.uart_lost - gw_lost),
+        "lag_p99_ms": round(float(np.percentile(lags_s, 99)) * 1000, 1) if len(lags_s) else None,
         "resyncs": st.resyncs,
         "checksum_errors": checksum_errors,
         "first_word_invalid": st.first_word_invalid,
@@ -122,14 +130,14 @@ def evaluate(
 
     if q["rate_hz"] < cfg.min_rate_hz:
         reasons.append(f"อัตรา {q['rate_hz']} Hz ต่ำกว่า {cfg.min_rate_hz:g} Hz")
-    if q["air_loss_pct"] > cfg.max_air_loss_pct:
-        reasons.append(f"เฟรมหาย {q['air_loss_pct']} % เกิน {cfg.max_air_loss_pct:g} %")
+    if q["total_loss_pct"] > cfg.max_air_loss_pct:
+        reasons.append(f"เฟรมหาย {q['total_loss_pct']} % เกิน {cfg.max_air_loss_pct:g} %")
     if q["gap_max_ms"] > cfg.max_gap_ms:
         reasons.append(f"สัญญาณขาดช่วง {q['gap_max_ms']:.0f} ms เกิน {cfg.max_gap_ms:g} ms")
     if checksum_errors:
         reasons.append(f"checksum ผิด {checksum_errors} เฟรม (สาย USB?)")
-    if st.uart_lost:
-        warnings.append(f"เฟรมหายที่ serial {st.uart_lost} เฟรม")
+    if q["uart_lost"]:
+        warnings.append(f"เฟรมหายที่ serial {q['uart_lost']} เฟรม")
     if st.resyncs:
         warnings.append("Tx รีบูตหรือลำดับเฟรมกระโดดระหว่างบันทึก")
 

@@ -109,15 +109,20 @@ class LinkStats:
 
     air loss:  gaps in the 802.11 sequence number (frames the radio never got)
     uart loss: gaps in the receiver's uart_seq (frames lost in its queue or the serial link)
-    Retransmissions repeat the sequence number of a frame we already have; they are
-    counted as duplicates, not as received frames.
 
-    A sequence jump bigger than the time since the last frame allows (at rate_hz,
-    with slack) is a restart of the counter, e.g. a Tx reboot, and is counted as a
-    resync instead of loss: the sequence number alone can't tell the two apart.
+    Keeps a sliding window of recent rx_seq values behind the highest seen sequence
+    number. A frame already in the window is a duplicate (retransmission) and is
+    dropped. An unseen frame within the window behind the highest sequence number
+    is a late/out-of-order frame that fills a previously counted gap (decrementing
+    air_lost without triggering a resync or moving the frontier).
+
+    A forward jump bigger than the time since the last frontier frame allows (at
+    rate_hz, with slack) is treated as a counter restart (e.g. a Tx reboot), counted
+    as a resync, and resets the window.
     """
 
     rate_hz: float = 100.0
+    window: int = 64
     frames: int = 0
     duplicates: int = 0
     air_lost: int = 0
@@ -127,9 +132,10 @@ class LinkStats:
     _last_rx_seq: int | None = None
     _last_uart_seq: int | None = None
     _last_t_us: int | None = None
+    _seen_rx_seq: set[int] = field(default_factory=set)
 
     def add(self, f: Frame) -> bool:
-        """Adds a frame; returns False when it is a duplicate of the previous one."""
+        """Adds a frame; returns False when it is a duplicate within the recent window."""
         if f.first_word_invalid:
             self.first_word_invalid += 1
         if self._last_uart_seq is not None:
@@ -137,16 +143,32 @@ class LinkStats:
         self._last_uart_seq = f.uart_seq
 
         if self._last_rx_seq is not None and self._last_t_us is not None:
+            behind = (self._last_rx_seq - f.rx_seq) % WIFI_SEQ_MOD
+            if behind < self.window:
+                if f.rx_seq in self._seen_rx_seq:
+                    self.duplicates += 1
+                    return False
+                if self.air_lost > 0:
+                    self.air_lost -= 1
+                self._seen_rx_seq.add(f.rx_seq)
+                self.frames += 1
+                return True
+
             step = (f.rx_seq - self._last_rx_seq) % WIFI_SEQ_MOD
-            if step == 0:
-                self.duplicates += 1
-                return False
             dt_s = ((f.t_us - self._last_t_us) % 2**32) / 1e6
             max_plausible = dt_s * self.rate_hz * 1.5 + 10
             if step - 1 <= max_plausible:
                 self.air_lost += step - 1
+                self._seen_rx_seq = {
+                    s for s in self._seen_rx_seq if (f.rx_seq - s) % WIFI_SEQ_MOD < self.window
+                }
+                self._seen_rx_seq.add(f.rx_seq)
             else:
                 self.resyncs += 1
+                self._seen_rx_seq = {f.rx_seq}
+        else:
+            self._seen_rx_seq = {f.rx_seq}
+
         self._last_rx_seq = f.rx_seq
         self._last_t_us = f.t_us
         self.frames += 1

@@ -49,11 +49,14 @@ def probe(port: str, baud: int, seconds: float = 3.0) -> str | None:
     return None
 
 
-def find_rx(baud: int) -> str | None:
+def find_rx(baud: int, quiet: bool = False) -> str | None:
+    """First candidate port that streams csi_rx data; quiet=True prints nothing."""
     for dev in candidates():
-        print(f"  ลอง {dev} ...", end=" ", flush=True)
+        if not quiet:
+            print(f"  ลอง {dev} ...", end=" ", flush=True)
         found = probe(dev, baud)
-        print(found or "ไม่ใช่", flush=True)
+        if not quiet:
+            print(found or "ไม่ใช่", flush=True)
         if found:
             return dev
     return None

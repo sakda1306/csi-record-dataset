@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>CSI History</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body { max-width: 1280px; margin: 0 auto; padding: 0 12px 24px; }
+  header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 0; }
+  header h1 { font-size: 20px; margin: 0; }
+  header .grow { flex: 1; }
+  header a, header button { color: var(--text); text-decoration: none; min-height: 44px; padding: 0 14px;
+    display: inline-flex; align-items: center; }
+  .filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .filters label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+  .filters select { width: 100%; min-width: 0; font-size: 15px; }
+  #total { margin: 10px 2px; font-size: 14px; }
+  .group { margin-top: 8px; }
+  .group > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .group > summary b { font-size: 17px; }
+  .group .sum-grid { margin-bottom: 0; }
+  #pin-box input { width: 100%; font-size: 24px; text-align: center; }
+  #pin-ok { width: 100%; min-height: 52px; margin-top: 8px; font-weight: 800; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ประวัติการบันทึก</h1>
+  <span class="grow"></span>
+  <span id="bg"></span>
+  <button class="btn-ghost" id="refresh" type="button">รีเฟรช</button>
+  <a class="chip" id="back" href="/">กลับ</a>
+</header>
+
+<section class="panel filters" aria-label="จัดกลุ่มและตัวกรอง">
+  <label>จัดกลุ่มตาม
+    <select id="group-by"><option value="date">วันที่</option><option value="volunteer">อาสาสมัคร</option></select></label>
+  <label>วันที่<select data-f="date"></select></label>
+  <label>อาสาสมัคร<select data-f="volunteer"></select></label>
+  <label>ห้อง<select data-f="room"></select></label>
+  <label>ท่า<select data-f="activity"></select></label>
+  <label>ป้ายกำกับ<select data-f="label"></select></label>
+  <label>สถานะ<select data-f="status"></select></label>
+</section>
+
+<div class="muted" id="total" role="status">กำลังโหลด…</div>
+<main id="list"></main>
+
+<div class="overlay" id="pin-box" hidden>
+  <div class="panel" style="width:min(360px,100%)">
+    <label for="pin" style="display:block;font-size:20px;font-weight:700;margin-bottom:10px">ใส่ PIN</label>
+    <input id="pin" inputmode="numeric" autocomplete="off">
+    <div class="err" id="pin-err"></div>
+    <button class="btn-ok" id="pin-ok" type="button">ตกลง</button>
+  </div>
+</div>
+
+<script src="/common.js"></script>
+<script src="/takes.js"></script>
+<script>
+"use strict";
+const STATUS = { kept: ["เก็บ", "ok"], discarded: ["ทิ้ง", "bad"], unlisted: ["ไม่อยู่ใน labels", "test"] };
+const LABEL = { fall: "ล้ม", normal: "ปกติ", none: "ห้องว่าง" };
+let takes = [];
+const open = new Set();  // groups the user has open
+let first = true;        // open the newest group once
+
+function askPin(msg) {
+  if (!$("#pin-box").hidden) return;
+  $("#pin-err").textContent = msg || "";
+  $("#pin").value = getPin();
+  $("#pin-box").hidden = false;
+  $("#pin").focus();
+}
+$("#pin-ok").onclick = () => {
+  setPin($("#pin").value.trim());
+  $("#pin-box").hidden = true;
+  if (takes.length) retryFailedCards(); else load();
+};
+$("#pin").onkeydown = (e) => { if (e.key === "Enter") $("#pin-ok").click(); };
+document.addEventListener("csirec:forbidden", (e) => askPin(e.detail));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeZoom(); });
+
+function textOf(field, value) {
+  if (field === "status") return STATUS[value]?.[0] || value;
+  if (field === "label") return LABEL[value] || value;
+  if (field === "room") return "ห้อง " + value.toUpperCase();
+  if (field === "activity") return takes.find((t) => t.activity === value)?.name || value;
+  return value;
+}
+
+// the options come from the data itself; keep the current choice when it still exists
+function fillFilters() {
+  for (const sel of document.querySelectorAll("select[data-f]")) {
+    const f = sel.dataset.f, was = sel.value;
+    const values = [...new Set(takes.map((t) => t[f]).filter(Boolean))].sort();
+    if (f === "date") values.reverse();
+    sel.replaceChildren(new Option("ทั้งหมด", ""), ...values.map((v) => new Option(textOf(f, v), v)));
+    sel.value = values.includes(was) ? was : "";
+  }
+}
+
+function cardOf(t) {
+  const [text, cls] = STATUS[t.status];
+  const badges = [{ text, cls }];
+  if (t.verdict === "fail") badges.push({ text: "ไม่ผ่าน", cls: "bad" });
+  if (t.warnings.length) badges.push({ text: "มีคำเตือน", cls: "test" });
+  if (t.error) badges.push({ text: "ไฟล์เสีย", cls: "bad" });
+  const parts = [
+    t.recorded_at ? `${t.date} ${t.recorded_at.slice(11, 19)}` : "", t.room ? "ห้อง " + t.room.toUpperCase() : "",
+    t.volunteer, t.name, t.trial === null ? "" : "ครั้งที่ " + t.trial,
+  ];
+  return takeCard({ id: t.id, title: parts.filter(Boolean).join(" · "), badges });
+}
+
+function render() {
+  const by = $("#group-by").value;
+  const wanted = [...document.querySelectorAll("select[data-f]")].filter((s) => s.value)
+    .map((s) => [s.dataset.f, s.value]);
+  const shown = takes.filter((t) => wanted.every(([f, v]) => t[f] === v));
+  const groups = new Map();
+  for (const t of shown) {
+    const key = t[by] || "ไม่ทราบ";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+  const keys = [...groups.keys()].sort();
+  if (by === "date") keys.reverse();
+  if (first && keys.length) { open.add(`${by}:${keys[0]}`); first = false; }
+
+  $("#total").textContent = !takes.length ? "ยังไม่มีรายการที่บันทึก"
+    : !shown.length ? "ไม่มีรายการตรงกับตัวกรอง" : `${shown.length} จาก ${takes.length} รายการ`;
+  $("#list").replaceChildren(...keys.map((key) => {
+    const items = groups.get(key), id = `${by}:${key}`;
+    const box = document.createElement("details");
+    box.className = "panel group";
+    const count = (s) => items.filter((t) => t.status === s).length;
+    box.innerHTML = `<summary><b></b>${Object.entries(STATUS).map(([s, [text, cls]]) =>
+      count(s) ? `<span class="tag ${cls}">${esc(text)} ${count(s)}</span>` : "").join("")}</summary>`;
+    box.querySelector("b").textContent = key;
+    const fill = () => {  // cards only for groups that are opened
+      if (box.querySelector(".sum-grid")) return;
+      const grid = document.createElement("div");
+      grid.className = "sum-grid";
+      grid.append(...items.map(cardOf));
+      box.append(grid);
+    };
+    box.ontoggle = () => {
+      if (box.open) { open.add(id); fill(); } else open.delete(id);
+    };
+    if (open.has(id)) { box.open = true; fill(); }
+    return box;
+  }));
+}
+
+async function load() {
+  $("#total").textContent = "กำลังโหลด…";
+  try {
+    takes = (await fetchApi("/api/history")).takes;
+  } catch (e) {
+    $("#total").textContent = e.status === 403 ? "ต้องใส่ PIN" : "โหลดรายการไม่ได้: " + e.message;
+    if (e.status === 403) askPin(e.message);
+    return;
+  }
+  fillFilters();
+  render();
+}
+
+for (const sel of document.querySelectorAll("select")) sel.onchange = () => {
+  if (sel.id === "group-by") first = true;
+  render();
+};
+$("#refresh").onclick = () => { clearHeatCache(); load(); };
+$("#bg").replaceWith(bgButton());
+$("#back").href = ["127.0.0.1", "localhost"].includes(location.hostname) ? "/" : "/m";
+load();
+</script>
+</body>
+</html>
