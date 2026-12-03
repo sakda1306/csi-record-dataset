@@ -5,6 +5,7 @@
     python record.py --config other.toml
     python record.py --list-ports        shows the serial ports of this computer
     python record.py --port COM10        overrides serial.rx_port for this run
+    python record.py --source udp        frames from the Raspberry Pi (UDP) for this run
     python record.py --view-only         shows the recorded takes, no board needed
 
 Open the printed /m address on a phone in the same Wi-Fi to control the recording.
@@ -40,6 +41,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="CSI dataset recorder")
     ap.add_argument("--config", default=str(HERE / "config.toml"))
     ap.add_argument("--port", help="serial port of the Rx, overrides the config")
+    ap.add_argument(
+        "--source",
+        choices=["serial", "udp"],
+        help="input for this run: the Rx on USB serial or the Raspberry Pi over UDP "
+        "(default: the one chosen last on the web page, else [source] mode)",
+    )
     ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--view-only", action="store_true", help="history only, without a board")
@@ -68,8 +75,11 @@ def main() -> int:
         print("แก้ [storage] data_dir ใน config.toml (ไดรฟ์นั้นมีอยู่ไหม? มีสิทธิ์เขียนไหม?)")
         return 2
 
-    # Take the web port before touching any serial port: a second copy stops here.
-    engine = Engine(cfg, port="", view_only=a.view_only)
+    # Take the web port before opening any source: a second copy stops here. Nothing is
+    # opened until engine.start(); with rx_port "auto" the serial source looks for the board
+    # in its own thread (and keeps looking), and only while the serial mode is selected.
+    port = "" if a.view_only else a.port or cfg.rx_port
+    engine = Engine(cfg, port, view_only=a.view_only, mode=a.source, finder=find_rx)
     try:
         srv = make_server(engine)
     except OSError as e:
@@ -79,19 +89,13 @@ def main() -> int:
         )
         return 1
 
-    port = "" if a.view_only else a.port or cfg.rx_port
-    if port == "auto":
-        print("กำลังหาบอร์ด Rx ...")
-        port = find_rx(cfg.baud)
-        if not port:
-            print("\nไม่เจอบอร์ด Rx ที่ส่ง CSI อยู่ พอร์ตที่มี:")
-            for dev, desc in all_ports():
-                print(f"  {dev:28s} {desc}")
-            print("เช็กว่าเสียบ Rx แล้วและ Tx เปิดอยู่ หรือใส่ชื่อพอร์ตใน config.toml (serial.rx_port)")
-            srv.server_close()
-            return 1
-    print("โหมดดูอย่างเดียว (ไม่เปิดพอร์ต Rx)" if a.view_only else f"Rx: {port}")
-    engine.port = port
+    if a.view_only:
+        print("โหมดดูอย่างเดียว (ไม่เปิดพอร์ต Rx)")
+    elif engine.mode == "udp":
+        print(f"แหล่งข้อมูล: Raspberry Pi (UDP พอร์ต {cfg.udp_port})")
+    else:
+        where = "หาบอร์ดเอง" if port == "auto" else port
+        print(f"แหล่งข้อมูล: USB Serial ({where}) — Raspberry Pi รอที่ UDP {cfg.udp_port}")
     engine.start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 

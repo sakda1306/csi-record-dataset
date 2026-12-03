@@ -44,6 +44,10 @@ input, select { font: inherit; color: var(--text); background: var(--panel-2); m
 .btn-ok { background: var(--ok); } .btn-warn { background: var(--warn); }
 .btn-bad { background: var(--bad-strong); color: #fff; }
 .btn-ghost { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); }
+/* source picker (web/source.js) */
+.src-picker { display: flex; gap: 8px; flex-wrap: wrap; }
+.src-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; flex: 1 1 140px; }
+.src-btn small { font-size: 12px; font-weight: 400; opacity: .85; }
 .icon { width: 1.1em; height: 1.1em; vertical-align: -0.15em; flex: none; }
 /* progress bar: <div class="bar"><i style="width:40%"></i></div> */
 .bar { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }

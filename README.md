@@ -165,7 +165,7 @@ data_dir = "G:/My Drive/Final-Project/dataset"  # Google Drive ที่ sync �
   - `label`: `fall` / `normal` และ `none` สำหรับห้องว่าง (ไม่ใช่คลาส) ส่วนเคลื่อนไหวอิสระมี note `ไม่ใช้ฝึก`
   - `action_start_s`, `action_end_s` = วินาทีที่ท่าเริ่มและจบจริง **ประมาณจากการเคลื่อนไหวใน CSI** (ช่วงละ 0.25 s) ไม่ใช่การจดด้วยมือ ถ้าต้องการแก้ ให้แก้ในไฟล์นี้ได้เลย
   - ห้อง C ใช้ทดสอบข้ามห้องเท่านั้น ตอนแบ่งข้อมูลห้ามเอาไปฝึก
-- **`.json`** ที่สำคัญ: `room`, `room_setup`, `test_only`, `label`, `activity`, `volunteer`, `people_in_room`, `trial`, `cue.offset_s` (วินาทีที่ให้สัญญาณ นับจากต้นไฟล์), `cue.csv_row` (แถวใน CSV ณ เวลานั้น), `action_start_s/end_s`, `baseline_file`, `quality.*`, `device.rx_mac`
+- **`.json`** ที่สำคัญ: `room`, `room_setup`, `test_only`, `label`, `activity`, `volunteer`, `people_in_room`, `trial`, `cue.offset_s` (วินาทีที่ให้สัญญาณ นับจากต้นไฟล์), `cue.csv_row` (แถวใน CSV ณ เวลานั้น), `action_start_s/end_s`, `baseline_file`, `quality.*`, `device.rx_mac`, `transport` (ดู[บันทึกผ่าน Raspberry Pi](#บันทึกผ่าน-raspberry-pi))
 - **`.bin`** อ่านได้ด้วย `csirec.csi_serial.FrameReader` (ตัวเดียวกับใน `firmware/tools` ของ repo):
 
 ```python
@@ -240,8 +240,78 @@ frames, _ = FrameReader().feed(open("p01/a_p01_fall_01.bin", "rb").read())
 2. `pip3 install -r requirements.txt`
 3. เสียบ Rx แล้วรัน `python3 record.py --list-ports` เพื่อดูชื่อพอร์ต ปล่อยเป็น `"auto"` ก็ได้ เพราะบน Mac โปรแกรมเลือกเฉพาะพอร์ต `/dev/cu.*` ให้อยู่แล้ว
 4. ถ้า auto หาไม่เจอ ให้ใส่ชื่อพอร์ตใน `config.toml` หรือรัน `python3 record.py --port /dev/cu.usbserial-0001`
+5. ถ้าหลายเครื่องบันทึกลงโฟลเดอร์ session เดียวกัน ให้อัปเดตทุกเครื่อง (`git pull`) ก่อนบันทึก เพราะโปรแกรมรุ่นเก่าจะย้าย `manifest.csv` ที่มีคอลัมน์ใหม่ `transport` ออกไปพักไว้
 
 บน Mac การเปิดพอร์ตอาจทำให้ Rx รีเซ็ตหนึ่งครั้ง รอประมาณ 10 วินาทีให้ Rx จับคู่กับ Tx ใหม่ จนแถบด้านบนเป็นสีเขียว
+
+## บันทึกผ่าน Raspberry Pi
+
+แทนที่จะเสียบบอร์ด Rx กับคอมด้วย USB ให้เสียบกับ Raspberry Pi แล้วส่งเฟรม CSI มาทาง Wi-Fi/LAN (UDP) เฟรมที่ได้และไฟล์ที่เก็บเหมือนกันทุกอย่าง
+
+```
+ESP32 Tx ~~อากาศ~~> ESP32 Rx ──USB──> Raspberry Pi (pi_sender.py) ──Wi-Fi UDP 5005──> คอม (record.py)
+```
+
+**เดินสาย:** Tx เปิดด้วย power bank ห่าง Rx 2-4 ม. (อย่าวางติดกัน) · Rx เสียบ USB กับ Pi (ขึ้นเป็น `/dev/ttyUSB0`) · Pi กับคอมอยู่เครือข่ายเดียวกัน
+
+**Wi-Fi ของ Pi ใช้ช่อง 1 หรือ 11 เท่านั้น** เพราะ CSI ของ Tx/Rx ใช้ช่อง 6 ถ้า Pi อยู่ช่อง 6 จะรบกวนกันและเฟรมหาย
+
+### ตั้งค่าครั้งแรก
+
+1. **คอม (Windows)** เปิด Firewall ให้รับ UDP 5005 เปิด **PowerShell แบบ Run as administrator** แล้วรัน (ใช้ได้เฉพาะเครือข่ายแบบ Private):
+   ```powershell
+   New-NetFirewallRule -DisplayName "udp-test CSI 5005" -Direction Inbound -Protocol UDP -LocalPort 5005 -Action Allow -Profile Private
+   ```
+2. **Pi** คัดลอก `csi_udp.py` และ `pi_sender.py` จากโฟลเดอร์ `udp-test` ของโปรเจกต์ไปไว้ที่ `~/udp-test/` แล้วติดตั้ง:
+   ```bash
+   sudo apt install -y python3-serial tmux
+   cd ~/udp-test && python3 -c "import serial, csi_udp"     # ไม่มีข้อความ = พร้อม
+   ```
+
+### ใช้งาน
+
+1. ดู IP ของคอม: `ipconfig` → หัวข้อ Wi-Fi → `IPv4 Address` (บน hotspot อาจเปลี่ยนทุกครั้งที่ต่อใหม่)
+2. **คอมก่อน:** `python record.py --source udp` (หรือรัน `python record.py` ปกติแล้วกดปุ่ม **Raspberry Pi** บนหน้าเว็บ)
+3. **แล้ว Pi** (ใน tmux เพื่อไม่ให้หยุดตอน SSH หลุด):
+   ```bash
+   tmux new -s udp
+   python3 ~/udp-test/pi_sender.py --server <IP ของคอม>
+   ```
+   ออกจาก tmux โดยไม่หยุดโปรแกรม: `Ctrl+B` แล้ว `D`
+4. หน้าเว็บแสดงสถานะ Pi (IP, อัตราเฟรม, % หาย Pi→คอม, ความหน่วง) บันทึกตามขั้นตอนปกติ
+
+**ปุ่มเลือกแหล่งข้อมูล:** บนหน้าจอคอมและในเมนู "แหล่งข้อมูล CSI" ของมือถือมี 2 ปุ่ม คือ **USB Serial** และ **Raspberry Pi** สลับได้เฉพาะตอนไม่ได้บันทึก ค่าที่เลือกจำไว้ใน `local-state.json` และใช้แทน `[source] mode` ในครั้งต่อไป ส่วน `--source udp` ใช้เฉพาะรอบนั้น
+
+**ค่าใน `config.toml`:**
+
+```toml
+[source]
+mode = "serial"    # "serial" หรือ "udp" (ค่าเริ่มต้นเมื่อยังไม่เคยเลือกบนเว็บ)
+udp_port = 5005    # พอร์ต UDP ที่รอรับ ต้องตรงกับฝั่ง Pi
+```
+
+### ข้อมูลที่เพิ่มในไฟล์ที่เก็บ
+
+- `.json`: `transport` (`serial` หรือ `udp`), `gateway.ip` (IP ของ Pi, เป็น `null` เมื่อใช้ USB), `quality.gw_lost` (เฟรมที่หายระหว่าง Pi→คอม), `quality.lag_p99_ms` (ความหน่วงที่เพิ่มจากค่าต่ำสุด ช่วง p99; `null` เมื่อใช้ USB)
+- `manifest.csv`: คอลัมน์ `transport` ถ้ามี `manifest.csv` แบบเก่าที่ยังไม่มีคอลัมน์นี้ โปรแกรมเติมให้เป็น `serial` ในแถวเดิม
+- ถ้ารอบเดียวกันมี baseline ที่เก็บคนละทางกับที่กำลังบันทึก โปรแกรมเตือนในบันทึกเหตุการณ์ (ควรเก็บ baseline และท่าด้วยทางเดียวกัน)
+
+### ทดสอบโดยไม่มี Pi (replay)
+
+เล่นไฟล์ที่ `udp-test/pc_receiver.py` เก็บไว้ (`udp-test/runs/*.bin`) เข้า `record.py` ที่เปิดโหมด Raspberry Pi อยู่:
+
+```bash
+python tools/replay_udp.py ../udp-test/runs/20261201-235126.bin --port 5005 --speed 1.0 --loop
+```
+
+`--speed` คือความเร็วเล่น (1.0 = จังหวะเดิม รวมช่วงที่ค้าง), `--loop` เล่นวนเมื่อจบไฟล์, `Ctrl+C` หยุด ข้อมูลที่เล่นถูกบันทึกเหมือนมาจาก Pi จริง ใช้ตอนทดสอบเท่านั้น ไม่ควรเก็บเป็น dataset
+
+### ทดสอบกับ Pi จริง (ยังไม่ได้ทำ)
+
+- [ ] Rx เสียบกับ Pi, `pi_sender.py --server <IP ของคอม>`, `python record.py --source udp` แล้วหน้าเว็บขึ้นสถานะ Pi
+- [ ] ห้องน้ำ A: บันทึก baseline + ล้ม 5 ครั้งผ่าน Pi
+- [ ] สลับเป็น **USB Serial** บนหน้าเว็บ เสียบ Rx กับคอม บันทึกล้มอีก 5 ครั้ง
+- [ ] รัน `udp-test/compare_links.py` กับทั้งสองชุด แล้วเทียบอัตราผ่าน, % หาย, gap และความหน่วง
 
 ## ปัญหาที่พบบ่อย
 
@@ -253,6 +323,10 @@ frames, _ = FrameReader().feed(open("p01/a_p01_fall_01.bin", "rb").read())
 | "ไม่เจอบอร์ด Rx" | Tx ต้องเปิดอยู่ด้วย เพราะ auto ดูว่าพอร์ตไหนมีข้อมูล CSI ไหลอยู่ หรือใส่ชื่อพอร์ตเอง |
 | "เปิดพอร์ตไม่ได้" | มีโปรแกรมอื่นใช้พอร์ตอยู่ เช่น Arduino Serial Monitor หรือ `csi_live.py` ให้ปิดโปรแกรมนั้นก่อน |
 | แถบสถานะแดง ระหว่างบันทึก | ครั้งนั้นจะไม่ผ่านเอง ให้เช็กไฟ Tx และระยะ แล้วกดบันทึกใหม่ |
+| `udp-test/pc_receiver.py` หรือ `csi_viewer.py` เปิด UDP 5005 ไม่ได้ | `record.py` จอง UDP 5005 ไว้ตลอดเวลาที่เปิดอยู่ แม้เลือก USB Serial ให้ปิด `record.py` ก่อน |
+| มี take จาก `tools/replay_udp.py` ปนใน dataset | take ที่เล่นจาก replay มี `gateway.ip` เป็น `"127.0.0.1"` ในไฟล์ `.json` ใช้ค่านี้หาแล้วลบทิ้ง |
+| เกณฑ์ "checksum ผิด = 0" ตอนใช้ Pi | เกณฑ์นี้ใช้ได้เฉพาะ USB Serial เพราะ checksum ระหว่าง Rx→Pi ตรวจบน Pi และไม่ได้ส่งมาที่คอม เฟรมที่เสียจะนับเป็นเฟรมหายแทน |
+| ปุ่ม Raspberry Pi ขึ้น "มีเครื่องอื่นส่งมาที่ UDP 5005" | มีเครื่องที่สองส่งมาพร้อมกัน (เช่น `tools/replay_udp.py --loop` ที่ยังไม่ได้ปิด) โปรแกรมรับจากเครื่องแรกเท่านั้น ให้ปิดเครื่องที่ไม่ใช้ |
 
 ## ต่างจาก `collect_csi_exp7.py` (รอบ Pre-Project)
 

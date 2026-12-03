@@ -61,6 +61,7 @@ MANIFEST_FIELDS = [
     "bin",
     "csv",
     "json",
+    "transport",
 ]
 
 
@@ -211,20 +212,46 @@ class Storage:
         return {k: str(p) for k, p in paths.items()}
 
     # ------------------------------------------------------------------ keep / discard
-    def _append(self, path: Path, fields: list[str], row: dict) -> None:
+    def _append(
+        self, path: Path, fields: list[str], row: dict, defaults: dict | None = None
+    ) -> None:
+        """Appends a row. A file whose header is a strict prefix of `fields` is upgraded in
+        place when `defaults` (values for the new columns) is given; any other header
+        mismatch sets the old file aside."""
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             with path.open(encoding="utf-8-sig", newline="") as fh:
                 header = next(csv.reader(fh), None)
-            if header and header != fields:  # written by an older version: keep it aside
-                old = path.with_name(f"{path.stem}_old_{time.strftime('%Y%m%d%H%M%S')}.csv")
-                path.rename(old)
+            if header and header != fields:
+                upgraded = defaults is not None and fields[: len(header)] == header
+                if upgraded:
+                    upgraded = self._upgrade(path, fields, defaults)
+                if not upgraded:  # written by an older version: keep it aside
+                    stamp = time.strftime("%Y%m%d%H%M%S")
+                    path.rename(path.with_name(f"{path.stem}_old_{stamp}.csv"))
         new = not path.exists()
         with path.open("a", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=fields)
             if new:
                 w.writeheader()
             w.writerow(row)
+
+    @staticmethod
+    def _upgrade(path: Path, fields: list[str], defaults: dict) -> bool:
+        """Rewrites a CSV with the new trailing columns. False when a row can't be carried over
+        cleanly (nothing is changed then). OSError from the file swap propagates."""
+        raw = path.read_bytes()
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        if any(None in r for r in rows):  # a hand-edited row longer than the header
+            return False
+        out = io.StringIO(newline="")
+        w = csv.DictWriter(out, fieldnames=fields, lineterminator="\r\n")
+        w.writeheader()
+        for r in rows:
+            w.writerow({**defaults, **{k: ("" if v is None else v) for k, v in r.items()}})
+        _replace_all([(path, raw, out.getvalue().encode("utf-8"))])
+        return True
 
     def keep(self, take: dict, kept_by: str) -> None:
         q = take["quality"]
@@ -257,7 +284,9 @@ class Storage:
                 "bin": f"{vol}/{take['files']['bin']}",
                 "csv": f"{vol}/{take['files']['csv']}" if "csv" in take["files"] else "",
                 "json": f"{vol}/{take['files']['json']}",
+                "transport": take.get("transport", "serial"),
             },
+            {"transport": "serial"},
         )
         notes = [take.get("note", "")]
         if not take.get("train", True):

@@ -9,8 +9,8 @@ GET  /api/heatmap?id=  heatmap of one take   (other devices: PIN in the X-Pin he
 GET  /api/config  settings the pages need (never the PIN)
 GET  /api/qr.svg  QR of the phone address with the PIN in it (this computer only)
 GET  /api/stream  server-sent events, 10 per second (?view=monitor adds waterfall rows)
-POST /api/cmd     {"pin": "...", "action": "start|stop|keep|redo|discard|mark|confirm",
-                   "args": {...}}
+POST /api/cmd     {"pin": "...", "action": "start|stop|keep|redo|discard|mark|confirm|source",
+                   "args": {...}}    (source: {"mode": "serial"|"udp"}, only while idle)
 GET  /api/plan    the additions to the PDF plan and the kept takes per room / activity
 POST /api/plan    {"pin": "...", "extra": {...}} or {"pin": "...", "reset": true}
 """
@@ -37,6 +37,7 @@ STATIC = {
     "/m": ("remote.html", "text/html; charset=utf-8"),
     "/plan": ("plan.html", "text/html; charset=utf-8"),
     "/history": ("history.html", "text/html; charset=utf-8"),
+    "/source.js": ("source.js", "text/javascript; charset=utf-8"),
     "/takes.js": ("takes.js", "text/javascript; charset=utf-8"),
     "/common.js": ("common.js", "text/javascript; charset=utf-8"),
     "/waterfall.js": ("waterfall.js", "text/javascript; charset=utf-8"),

@@ -2,6 +2,9 @@
 data/
 *.bin
 
+# source chosen on the web page (per computer)
+local-state.json
+
 # Python
 __pycache__/
 *.py[cod]

@@ -99,6 +99,7 @@
 
   .flash .t { font-size: 34vw; line-height: 1; } .flash .s { font-size: 7vw; }
   #summary { margin-top: 10px; }
+  .topbar #link { white-space: normal; }
   .topbar a.chip { color: var(--text); text-decoration: none; min-height: 32px; }
 </style>
 </head>
@@ -160,6 +161,11 @@
   </section>
 
   <details class="panel card">
+    <summary>แหล่งข้อมูล CSI</summary>
+    <div class="src-picker" id="src-picker" role="group" aria-label="แหล่งข้อมูล CSI" style="margin-top:8px"></div>
+  </details>
+
+  <details class="panel card">
     <summary>บันทึกการทำงาน</summary>
     <div class="log" id="log"></div>
   </details>
@@ -200,6 +206,7 @@
 
 <script src="/common.js"></script>
 <script src="/takes.js"></script>
+<script src="/source.js"></script>
 <script>
 "use strict";
 const sel = load() || {};
@@ -370,9 +377,8 @@ function onStatus(st) {
   runTimeline(st, onTimeline);
   const L = st.link, now = serverNow(), tk = st.take;
   $("#link").querySelector(".dot").className = "dot bg-" + L.status;
-  $("#link").querySelector("span:last-child").textContent =
-    !L.port_ok ? "Rx ไม่ได้เชื่อมต่อ" : L.status === "none" ? "ไม่มีสัญญาณจาก Tx" :
-    `${L.rate_hz} Hz · หาย ${fmt(L.air_loss_pct, 0)}%`;
+  $("#link").querySelector("span:last-child").textContent = phoneLinkLine(L);
+  renderSourcePicker($("#src-picker"), L, st.phase, (mode, btn) => send("source", { mode }, btn));
   $("#conn").textContent = "ออนไลน์";
   const rd = st.batch || (st.phase === "idle" ? null : st.round);
   $("#round-chip").hidden = !rd;

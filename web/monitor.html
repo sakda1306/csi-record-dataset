@@ -133,6 +133,7 @@
   <h1>CSI Dataset Recorder</h1>
   <span class="chip" id="round" title="รอบปัจจุบัน (ห้อง · อาสาสมัคร)">–</span>
   <span class="chip" id="link"><span class="dot"></span><span>–</span></span>
+  <span class="src-picker" id="src-picker" role="group" aria-label="แหล่งข้อมูล CSI"></span>
   <span class="chip" id="chan" title="ช่อง Wi-Fi ที่ Tx ส่ง และที่ Rx รับอยู่จริง">ช่อง –</span>
   <span class="chip" id="conn">กำลังเชื่อมต่อ…</span>
   <a class="chip" id="plan-link" href="/plan" title="เพิ่มห้อง ท่า หรือขั้นนอกแผน PDF และปรับเวลา">แก้แผน</a>
@@ -215,6 +216,7 @@
 <script src="/common.js"></script>
 <script src="/waterfall.js"></script>
 <script src="/takes.js"></script>
+<script src="/source.js"></script>
 <script>
 "use strict";
 const rows = [];        // {t, a: Uint8Array(52)}
@@ -226,6 +228,11 @@ const summaryView = SummaryView($("#summary"), {
   onMark: (take_id, keep, summary_id) => summaryCmd("mark", { summary_id, take_id, keep }),
   onConfirm: (drop, summary_id) => summaryCmd("confirm", { summary_id, drop }),
 });
+async function pickSource(mode) {
+  try { await api("source", { mode }); srcErr = ""; }
+  catch (e) { srcErr = e.message; setTimeout(() => { if (srcErr === e.message) srcErr = ""; }, 6000); }
+}
+let srcErr = "";
 async function summaryCmd(action, args) {
   try { await api(action, args); summaryView.showError(""); }
   catch (e) { summaryView.showError(e.message); }
@@ -270,9 +277,8 @@ function render(st) {
   // header
   const lk = $("#link");
   lk.querySelector(".dot").className = "dot bg-" + L.status;
-  lk.querySelector("span:last-child").textContent =
-    !L.port_ok ? `Rx ${L.port}: ไม่ได้เชื่อมต่อ` :
-    L.status === "none" ? `Rx ${L.port}: ไม่มีสัญญาณจาก Tx` : `Rx ${L.port}: ${L.rate_hz} Hz`;
+  lk.querySelector("span:last-child").textContent = linkLine(L);
+  renderSourcePicker($("#src-picker"), L, st.phase, pickSource);
   $("#conn").textContent = "เชื่อมต่อแล้ว";
   // tiles
   setTile("#t-rate", L.rate_hz, 0, " Hz", L.rate_hz >= q.min_rate_hz ? "ok" : L.rate_hz >= .8 * q.min_rate_hz ? "warn" : "bad");
@@ -349,7 +355,8 @@ function render(st) {
   $("#big").style.color = st.phase === "recording" && tk.cue_at && now >= tk.cue_at && now < tk.cue_at + 1.5 ? "var(--bad)" : "";
   $("#sub").textContent = sub;
   const ban = $("#banner");
-  const warn = st.view_only ? "" : !L.port_ok ? `เชื่อมต่อ Rx (${L.port}) ไม่ได้: ${L.port_error}` :
+  const dev = L.source === "udp" ? "Pi" : "Rx";
+  const warn = st.view_only ? "" : srcErr ? srcErr : !L.port_ok ? `เชื่อมต่อ ${dev}${L.port ? ` (${L.port})` : ""} ไม่ได้: ${L.port_error}` :
     L.status === "none" ? "ไม่มีสัญญาณจาก Tx — เช็กไฟ Tx" :
     L.status === "bad" ? `สัญญาณแย่ (${L.rate_hz} Hz) — ข้อมูลที่บันทึกตอนนี้จะไม่ผ่าน` : "";
   ban.textContent = warn; ban.classList.toggle("on", !!warn);
