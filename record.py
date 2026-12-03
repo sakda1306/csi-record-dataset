@@ -6,6 +6,7 @@
     python record.py --list-ports        shows the serial ports of this computer
     python record.py --port COM10        overrides serial.rx_port for this run
     python record.py --source udp        frames from the Raspberry Pi (UDP) for this run
+    python record.py --test              experiment mode: saves under tests/<date>/ (no Drive sync)
     python record.py --view-only         shows the recorded takes, no board needed
 
 Open the printed /m address on a phone in the same Wi-Fi to control the recording.
@@ -14,6 +15,7 @@ Open the printed /m address on a phone in the same Wi-Fi to control the recordin
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 import threading
 import time
@@ -49,6 +51,11 @@ def main() -> int:
     )
     ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument(
+        "--test",
+        action="store_true",
+        help="experiment mode: save locally under tests/<date>/ instead of data_dir",
+    )
     ap.add_argument("--view-only", action="store_true", help="history only, without a board")
     a = ap.parse_args()
 
@@ -62,6 +69,9 @@ def main() -> int:
     except config_mod.ConfigError as e:
         print(f"config ผิด: {e}")
         return 2
+
+    if a.test:
+        cfg = dataclasses.replace(cfg, data_dir=HERE / "tests")
 
     session_dir = cfg.data_dir / cfg.session
     try:  # fail now, not after the first take, if the folder can't be written
@@ -109,6 +119,8 @@ def main() -> int:
         print("  มือถือต้องต่อ Wi-Fi วงเดียวกับคอมนี้" + (f" — PIN {cfg.pin}" if cfg.pin else ""))
     else:
         print(f'server.host = {cfg.host}: มือถือเข้าไม่ได้ (ตั้งเป็น "0.0.0.0" ถ้าจะใช้รีโมต)')
+    if a.test:
+        print("โหมดทดลอง (--test): เก็บข้อมูลในเครื่องเท่านั้น (ไม่ส่งขึ้น Google Drive)")
     print(f"ข้อมูลเก็บที่:    {cfg.data_dir if a.view_only else engine.store.session_dir}")
     print("กด Ctrl+C เพื่อปิด")
     print("=" * 60 + "\n")
