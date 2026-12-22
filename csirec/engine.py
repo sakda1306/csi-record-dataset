@@ -33,6 +33,7 @@ ROW_STEP = 2  # monitor waterfall gets every 2nd frame (50 Hz)
 SOURCE_NAMES = {"serial": "USB Serial", "udp": "Raspberry Pi (UDP)"}
 SOURCE_SHORT = {"serial": "Rx", "udp": "Pi"}  # log name of a source without a label
 PI_LOG_S = 10.0  # "ไม่มีข้อมูลจาก Pi" at most once per this long (Wi-Fi that flaps)
+BASELINE_CAL_BEFORE_S = 3.0  # send CAL_GAIN this many seconds before a baseline take starts
 
 
 class CommandError(Exception):
@@ -91,6 +92,7 @@ class Engine:
         # session
         self.phase = "idle"
         self.phase_end: float | None = None
+        self._cal_gain_due: float | None = None
         self.batch: dict | None = None
         self.take: dict | None = None
         self.take_frames: list[tuple[float, Frame]] = []
@@ -259,13 +261,23 @@ class Engine:
                 self._pi_hidden += 1
 
     def _advance(self, now: float) -> None:
-        if self.phase == "countdown" and now >= self.take["t_start"]:
-            self.phase = "recording"
-            self.phase_end = self.take["t_end"]
+        if self.phase == "countdown":
+            if self._cal_gain_due is not None and now >= self._cal_gain_due:
+                self._cal_gain_due = None
+                self._send_cal_gain()
+            if now >= self.take["t_start"]:
+                self.phase = "recording"
+                self.phase_end = self.take["t_end"]
         elif self.phase == "recording" and now >= self.take["t_end"] + self._grace():
             self._finish_take()
         elif self.phase == "rest" and now >= self.phase_end:
             self._begin_countdown(now)
+
+    def _send_cal_gain(self) -> None:
+        src = self.sources.get(self.mode)
+        send = getattr(src, "send_command", None)
+        if send is not None and send("CAL_GAIN"):
+            self.note("ส่ง CAL_GAIN ไปที่ Rx (ปรับ Gain ห้องว่างก่อนเริ่ม baseline)")
 
     def _grace(self) -> float:
         """How long to wait after a take for its last frames (late UDP packets)."""
@@ -310,6 +322,7 @@ class Engine:
         self.take_ck_start = self.checksum_errors
         self.phase = "countdown"
         self.phase_end = t_start
+        self._cal_gain_due = (t_start - BASELINE_CAL_BEFORE_S) if act.no_volunteer else None
 
     def _finish_take(self) -> None:
         tk, b = self.take, self.batch
@@ -695,6 +708,7 @@ class Engine:
         """Every way a batch ends: kept takes are shown for a last check before idle."""
         b = self.batch
         self.phase_end, self.take, self.batch = None, None, None
+        self._cal_gain_due = None
         if not b or not self.batch_kept:
             self.phase = "idle"
             return

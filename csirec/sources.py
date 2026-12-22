@@ -80,6 +80,10 @@ class _Base:
     def _close(self) -> None:
         pass
 
+    def send_command(self, cmd: str) -> bool:
+        """Sends a single control line (e.g. 'CAL_GAIN') to the Rx; False if unavailable."""
+        return False
+
     def _set_error(self, error: str) -> None:
         with self._lock:
             self._error = error
@@ -122,6 +126,7 @@ class SerialSource(_Base):
         self._opener = opener
         self._ser = None
         self._open = False
+        self._write_lock = threading.Lock()
         self.retry_s = NOT_FOUND_RETRY_S
         if port != "auto":
             self._label = port
@@ -196,6 +201,19 @@ class SerialSource(_Base):
             st = self._base_status()
             st["ok"] = self._open and not self._error
             return st
+
+    def send_command(self, cmd: str) -> bool:
+        line = (cmd.strip() + "\n").encode("ascii")
+        with self._write_lock:
+            ser = self._ser
+            if ser is None or not self._open:
+                return False
+            try:
+                ser.write(line)
+                ser.flush()
+                return True
+            except (serial.SerialException, OSError):
+                return False
 
 
 class UdpSource(_Base):
@@ -323,3 +341,14 @@ class UdpSource(_Base):
                 # shown on the Pi button and logged once; the locked sender's data stays good
                 st["error"] = f"มีเครื่องอื่นส่งมาที่ UDP {self.port} ({self._foreign_ip})"
             return st
+
+    def send_command(self, cmd: str) -> bool:
+        with self._lock:
+            sock, peer, last = self._sock, self._peer, self._peer_last
+        if sock is None or peer is None or time.monotonic() - last > self.up_s:
+            return False
+        try:
+            sock.sendto(f"CMD:{cmd.strip()}\n".encode("ascii"), peer)
+            return True
+        except OSError:
+            return False
